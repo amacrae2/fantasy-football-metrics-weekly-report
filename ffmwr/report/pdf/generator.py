@@ -26,6 +26,7 @@ from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Flowable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from reportlab.platypus.flowables import Image as ReportLabImage, KeepTogether
 
+from ffmwr.calculate.season_player_contributions import PositionSeasonContribution
 from ffmwr.models.base.model import BaseLeague, BasePlayer, BaseTeam
 from ffmwr.report.data import ReportData
 from ffmwr.report.pdf.charts.bar import HorizontalBarChart3DGenerator
@@ -653,6 +654,7 @@ class PdfGenerator(object):
         self.data_for_season_weekly_top_scorers = report_data.data_for_season_weekly_top_scorers
         self.data_for_season_weekly_low_scorers = report_data.data_for_season_weekly_low_scorers
         self.data_for_season_weekly_highest_ce = report_data.data_for_season_weekly_highest_ce
+        self.data_for_season_player_contributions = report_data.data_for_season_player_contributions or {}
 
         # dynamically create table styles based on number of ties in metrics
         self.style_efficiency_dqs = None
@@ -1285,6 +1287,101 @@ class PdfGenerator(object):
 
         return image
 
+    def create_season_player_contributions_elements(
+        self, team_position_contributions: List[PositionSeasonContribution]
+    ) -> List[Flowable]:
+        """Creates a grid of per-position tables ranking each player by the season-to-date points they contributed to a
+        team, where points are only counted for weeks in which the player was in the starting lineup."""
+        elements: List[Flowable] = []
+
+        start_week = self.report_data.league.start_week
+        weeks_text = (
+            f"Week {self.week_for_report}"
+            if start_week == self.week_for_report
+            else f"Weeks {start_week}-{self.week_for_report}"
+        )
+        team_total = sum(position.total_points for position in team_position_contributions)
+
+        elements.append(
+            self.create_title(
+                "Season Points Contributed by Position",
+                8.5,
+                "section",
+                subtitle_text=[
+                    f"{weeks_text} | {team_total:.2f} total points from starters",
+                    "(player points only count for weeks in which that player was in the starting lineup)",
+                ],
+            )
+        )
+        elements.append(self.spacer_tenth_inch)
+
+        col_widths = [0.45 * inch, 1.85 * inch, 0.60 * inch, 0.80 * inch]
+        position_tables = []
+        for position in team_position_contributions:
+            pct_of_team = (position.total_points / team_total * 100) if team_total else 0.0
+            table_data = [
+                [f"{position.position}: {position.total_points:.2f} pts ({pct_of_team:.1f}%)", "", "", ""],
+                ["Rank", "Player", "Starts", "Points"],
+            ]
+            for rank, player in enumerate(position.players, start=1):
+                table_data.append(
+                    [
+                        rank,
+                        truncate_cell_for_display(
+                            player.full_name or "N/A", max_chars=self.settings.report_settings.max_data_chars
+                        ),
+                        player.weeks_started,
+                        f"{player.points:.2f}",
+                    ]
+                )
+
+            position_table = Table(table_data, colWidths=col_widths, repeatRows=2)
+            position_table.setStyle(
+                TableStyle(
+                    [
+                        ("SPAN", (0, 0), (-1, 0)),
+                        ("FONT", (0, 0), (-1, -1), self.font),
+                        ("FONT", (0, 0), (-1, 1), self.font_bold),
+                        ("FONTSIZE", (0, 0), (-1, -1), self.font_size - 2),
+                        ("FONTSIZE", (0, 0), (-1, 0), self.font_size - 1),
+                        ("TOPPADDING", (0, 0), (-1, -1), 1),
+                        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                        ("ALIGN", (1, 2), (1, -1), "LEFT"),
+                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                        ("ROWBACKGROUNDS", (0, 2), (-1, -1), [colors.white, colors.whitesmoke]),
+                        ("BACKGROUND", (0, 0), (-1, 0), colors.darkgrey),
+                        ("BACKGROUND", (0, 1), (-1, 1), colors.lightgrey),
+                        ("TEXTCOLOR", (0, 2), (-1, 2), colors.green),
+                        ("FONT", (0, 2), (-1, 2), self.font_italic),
+                        ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.black),
+                        ("BOX", (0, 0), (-1, -1), 0.5, colors.black),
+                        ("LINEBELOW", (0, 1), (-1, 1), 1.0, colors.black),
+                    ]
+                )
+            )
+            position_tables.append(position_table)
+
+        # lay out the position tables two per row
+        grid_rows = []
+        for ndx in range(0, len(position_tables), 2):
+            grid_rows.append(position_tables[ndx : ndx + 2] + ([""] if ndx + 1 >= len(position_tables) else []))
+
+        if grid_rows:
+            grid = Table(
+                grid_rows,
+                colWidths=[3.875 * inch, 3.875 * inch],
+                style=TableStyle(
+                    [
+                        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0.15 * inch),
+                    ]
+                ),
+            )
+            elements.append(grid)
+
+        return elements
+
     def create_team_stats_pages(
         self,
         doc_elements: List[Flowable],
@@ -1317,29 +1414,39 @@ class PdfGenerator(object):
                 or self.settings.report_settings.team_high_roller_stats_bool
             )
 
-            if has_team_graphics_page and not has_team_tables_page:
-                team_graphics_page_title = team_result.name
-                team_tables_page_title = None
-            elif not has_team_graphics_page and not has_team_tables_page:
-                team_graphics_page_title = None
-                team_tables_page_title = team_result.name
-            else:
-                team_graphics_page_title = f"{team_result.name} (Part 1)"
-                team_tables_page_title = f"{team_result.name} (Part 2)"
+            has_team_contributions_page = (
+                self.settings.report_settings.team_season_player_contributions_bool
+                and bool(self.data_for_season_player_contributions.get(str(team_id)))
+            )
+
+            # number the team pages (Part 1, Part 2, etc.) when a team has more than one page
+            team_pages = [
+                page
+                for page, has_page in [
+                    ("graphics", has_team_graphics_page),
+                    ("contributions", has_team_contributions_page),
+                    ("tables", has_team_tables_page),
+                ]
+                if has_page
+            ]
+            team_page_numbers = (
+                {page: ndx + 1 for ndx, page in enumerate(team_pages)} if len(team_pages) > 1 else {}
+            )
+
+            def add_team_page_title(page: str) -> None:
+                page_number = team_page_numbers.get(page)
+                page_title = f"{team_result.name} (Part {page_number})" if page_number else team_result.name
+                doc_elements.append(
+                    self.create_title(
+                        "<i>" + page_title + "</i>",
+                        element_type="section",
+                        anchor="<a name = page.html#" + str(self.toc.get_current_anchor()) + "></a>",
+                    )
+                )
+                self.toc.add_toc_entry(team_result.name, "teams", truncate_title=True, team_page=page_number)
 
             if has_team_graphics_page:
-                title = self.create_title(
-                    "<i>" + team_graphics_page_title + "</i>",
-                    element_type="section",
-                    anchor="<a name = page.html#" + str(self.toc.get_current_anchor()) + "></a>",
-                )
-
-                if has_team_tables_page:
-                    self.toc.add_toc_entry(team_result.name, "teams", truncate_title=True, team_page=1)
-                else:
-                    self.toc.add_toc_entry(team_result.name, "teams", truncate_title=True)
-
-                doc_elements.append(title)
+                add_team_page_title("graphics")
 
             if self.settings.report_settings.team_points_by_position_charts_bool:
                 labels = []
@@ -1567,19 +1674,17 @@ class PdfGenerator(object):
             if has_team_graphics_page:
                 doc_elements.append(self.add_page_break())
 
-            if has_team_tables_page:
-                title = self.create_title(
-                    "<i>" + team_tables_page_title + "</i>",
-                    element_type="section",
-                    anchor="<a name = page.html#" + str(self.toc.get_current_anchor()) + "></a>",
+            if has_team_contributions_page:
+                add_team_page_title("contributions")
+                doc_elements.extend(
+                    self.create_season_player_contributions_elements(
+                        self.data_for_season_player_contributions.get(str(team_id))
+                    )
                 )
+                doc_elements.append(self.add_page_break())
 
-                if has_team_graphics_page:
-                    self.toc.add_toc_entry(team_result.name, "teams", truncate_title=True, team_page=2)
-                else:
-                    self.toc.add_toc_entry(team_result.name, "teams", truncate_title=True)
-
-                doc_elements.append(title)
+            if has_team_tables_page:
+                add_team_page_title("tables")
 
             if (
                 self.settings.report_settings.league_bad_boy_rankings_bool
@@ -2247,6 +2352,7 @@ class PdfGenerator(object):
             [
                 self.settings.report_settings.team_points_by_position_charts_bool,
                 self.settings.report_settings.team_boom_or_bust_bool,
+                self.settings.report_settings.team_season_player_contributions_bool,
                 self.settings.report_settings.team_bad_boy_stats_bool,
                 self.settings.report_settings.team_beef_stats_bool,
                 self.settings.report_settings.team_high_roller_stats_bool,
@@ -2335,6 +2441,7 @@ class TableOfContents(object):
             "teams": [
                 "team_points_by_position_charts_bool",
                 "team_boom_or_bust_bool",
+                "team_season_player_contributions_bool",
                 "team_bad_boy_stats_bool",
                 "team_beef_stats_bool",
                 "team_high_roller_stats_bool",

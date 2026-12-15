@@ -11,6 +11,7 @@ from ffmwr.calculate.coaching_efficiency import CoachingEfficiency
 from ffmwr.calculate.metrics import CalculateMetrics
 from ffmwr.calculate.points_by_position import PointsByPosition
 from ffmwr.calculate.season_averages import SeasonAverageCalculator
+from ffmwr.calculate.season_player_contributions import SeasonPlayerContributions
 from ffmwr.dao.platforms.base.platform import BasePlatform
 from ffmwr.models.base.model import BaseLeague, BaseTeam
 from ffmwr.report.data import ReportData
@@ -338,6 +339,12 @@ class FantasyFootballReport(object):
                 report_data.data_for_season_avg_points_by_position
             )
         )
+
+        # calculate season-to-date points contributed by each player (only counting weeks they were started)
+        if self.settings.report_settings.team_season_player_contributions_bool:
+            report_data.data_for_season_player_contributions = SeasonPlayerContributions(
+                self.league, self.league.start_week, self.league.week_for_report
+            ).calculate()
 
         filename = (
             self.league.name.replace(" ", "-")
