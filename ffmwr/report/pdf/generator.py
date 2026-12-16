@@ -578,6 +578,29 @@ class PdfGenerator(object):
         self.weekly_top_scorer_headers = [["Week", "Team", "Manager", "Score"]]
         self.weekly_low_scorer_headers = [["Week", "Team", "Manager", "Score"]]
         self.weekly_highest_ce_headers = [["Week", "Team", "Manager", "Coaching Efficiency (%)"]]
+        self.most_traveled_players_headers = [
+            ["Place", "Player", "Pos.", "# Mgrs.", "Starts", "Starter Pts", "Started By (in order)"]
+        ]
+        self.left_on_the_bench_headers = [
+            ["Place", "Player", "Pos.", "Bench Pts", "Times Benched", "Most Benched By (pts)"]
+        ]
+        self.widths_most_traveled_players = [
+            0.45 * inch,  # Place
+            1.70 * inch,  # Player
+            0.50 * inch,  # Position
+            0.60 * inch,  # Number of managers
+            0.60 * inch,  # Starts
+            0.90 * inch,  # Starter points
+            3.00 * inch,  # Started by
+        ]  # 7.75 inches
+        self.widths_left_on_the_bench = [
+            0.45 * inch,  # Place
+            1.85 * inch,  # Player
+            0.60 * inch,  # Position
+            0.95 * inch,  # Bench points
+            1.20 * inch,  # Times benched
+            2.70 * inch,  # Most benched by
+        ]  # 7.75 inches
         self.tie_for_first_footer = "<i>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;*Tie(s).</i>"
 
         # options: "document", "section", or None
@@ -655,6 +678,8 @@ class PdfGenerator(object):
         self.data_for_season_weekly_low_scorers = report_data.data_for_season_weekly_low_scorers
         self.data_for_season_weekly_highest_ce = report_data.data_for_season_weekly_highest_ce
         self.data_for_season_player_contributions = report_data.data_for_season_player_contributions or {}
+        self.data_for_most_traveled_players = report_data.data_for_most_traveled_players or []
+        self.data_for_left_on_the_bench = report_data.data_for_left_on_the_bench or []
 
         # dynamically create table styles based on number of ties in metrics
         self.style_efficiency_dqs = None
@@ -948,6 +973,21 @@ class PdfGenerator(object):
                     )
                 tabbu_column_table.setStyle(TableStyle(tabbu_column_table_style_list))
                 team[-1] = tabbu_column_table
+
+        if metric_type in ["most_traveled_players", "left_on_the_bench"]:
+            # wrap the final (manager names) column so long lists of managers are not truncated
+            temp_data = []
+            for row_ndx, row in enumerate(data):
+                cell_style = ParagraphStyle(
+                    name="wrapped_cell",
+                    fontName=self.font_italic if row_ndx == 0 else self.font,
+                    fontSize=self.font_size - 2,
+                    leading=self.font_size,
+                    alignment=TA_CENTER,
+                    textColor=colors.green if row_ndx == 0 else colors.black,
+                )
+                temp_data.append(row[:-1] + [Paragraph(str(row[-1]), cell_style)])
+            data = temp_data
 
         if metric_type == "high_roller":
             font_reduction = 0
@@ -1786,6 +1826,49 @@ class PdfGenerator(object):
                 )
                 doc_elements.append(self.add_page_break())
 
+    @staticmethod
+    def _get_places(values: List[Any]) -> List[int]:
+        """Standard competition ranking places (1, 2, 2, 4) for values already sorted from best to worst."""
+        places = []
+        for ndx, value in enumerate(values):
+            places.append(places[-1] if ndx > 0 and value == values[ndx - 1] else ndx + 1)
+        return places
+
+    def get_most_traveled_players_data(self) -> List[List[Any]]:
+        if not self.data_for_most_traveled_players:
+            return [["-", "N/A", "-", "-", "-", "-", "No player has been started by more than one manager yet."]]
+
+        places = self._get_places([player.num_managers for player in self.data_for_most_traveled_players])
+        return [
+            [
+                place,
+                player.full_name,
+                player.position,
+                player.num_managers,
+                player.starts,
+                f"{player.starter_points:.2f}",
+                ", ".join(player.managers),
+            ]
+            for place, player in zip(places, self.data_for_most_traveled_players)
+        ]
+
+    def get_left_on_the_bench_data(self) -> List[List[Any]]:
+        if not self.data_for_left_on_the_bench:
+            return [["-", "N/A", "-", "-", "-", "No bench points have been scored yet."]]
+
+        places = self._get_places([player.bench_points for player in self.data_for_left_on_the_bench])
+        return [
+            [
+                place,
+                player.full_name,
+                player.position,
+                f"{player.bench_points:.2f}",
+                player.times_benched,
+                f"{player.top_bencher_manager} ({player.top_bencher_points:.2f})",
+            ]
+            for place, player in zip(places, self.data_for_left_on_the_bench)
+        ]
+
     def generate_pdf(self, filename_with_path: Path, line_chart_data_list: List[List[Any]]) -> Path:
         logger.debug("Generating report PDF.")
 
@@ -2277,6 +2360,43 @@ class PdfGenerator(object):
         ):
             elements.append(self.add_page_break())
 
+        if (
+            self.settings.report_settings.league_most_traveled_players_bool
+            or self.settings.report_settings.league_left_on_the_bench_bool
+        ):
+            if self.settings.report_settings.league_most_traveled_players_bool:
+                elements.append(
+                    self.create_section(
+                        "Most Traveled Players",
+                        "season_player_stats",
+                        self.most_traveled_players_headers,
+                        self.get_most_traveled_players_data(),
+                        self.style,
+                        self.style,
+                        self.widths_most_traveled_players,
+                        subtitle_text="Players started by the most different managers this season",
+                        metric_type="most_traveled_players",
+                    )
+                )
+                elements.append(self.spacer_quarter_inch)
+
+            if self.settings.report_settings.league_left_on_the_bench_bool:
+                elements.append(
+                    self.create_section(
+                        "Left on the Bench",
+                        "season_player_stats",
+                        self.left_on_the_bench_headers,
+                        self.get_left_on_the_bench_data(),
+                        self.style,
+                        self.style,
+                        self.widths_left_on_the_bench,
+                        subtitle_text="Players who scored the most points on benches across the league this season",
+                        metric_type="left_on_the_bench",
+                    )
+                )
+
+            elements.append(self.add_page_break())
+
         if self.settings.report_settings.league_time_series_charts_bool:
             series_names = line_chart_data_list[0]
             points_data = line_chart_data_list[2]
@@ -2432,6 +2552,10 @@ class TableOfContents(object):
                 "league_weekly_top_scorers_bool",
                 "league_weekly_low_scorers_bool",
                 "league_weekly_highest_ce_bool",
+            ],
+            "season_player_stats": [
+                "league_most_traveled_players_bool",
+                "league_left_on_the_bench_bool",
             ],
             "charts": ["league_time_series_charts_bool"],
             "teams": [

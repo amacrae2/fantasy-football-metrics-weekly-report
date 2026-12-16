@@ -107,6 +107,19 @@ weekly_top_scorers = "Running list of each week's highest scoring team. Can be u
 
 weekly_low_scorers = "Running list of each week's lowest scoring team."
 
+most_traveled_players = (
+    "Players who have been in the starting lineups of the most different managers so far this season, whether they "
+    "moved by trade, waivers, or free agency. \"Starts\" counts every week a player was in any starting lineup, and "
+    "\"Starter Pts\" totals the points they scored in those weeks. Managers are listed in the order in which they "
+    "first started the player."
+)
+
+left_on_the_bench = (
+    "Players who have scored the most points so far this season while sitting on benches (including IR slots) across "
+    "the league. \"Most Benched By\" names the manager who left the most of that player's points on their bench, and "
+    "how many points that was."
+)
+
 weekly_highest_coaching_efficiency = (
     "Running list of each week's team with the highest coaching efficiency. Can be used for weekly highest coaching "
     "efficiency payouts."

@@ -12,6 +12,7 @@ from ffmwr.calculate.metrics import CalculateMetrics
 from ffmwr.calculate.points_by_position import PointsByPosition
 from ffmwr.calculate.season_averages import SeasonAverageCalculator
 from ffmwr.calculate.season_player_contributions import SeasonPlayerContributions
+from ffmwr.calculate.season_player_journeys import SeasonPlayerJourneys
 from ffmwr.dao.platforms.base.platform import BasePlatform
 from ffmwr.models.base.model import BaseLeague, BaseTeam
 from ffmwr.report.data import ReportData
@@ -345,6 +346,17 @@ class FantasyFootballReport(object):
             report_data.data_for_season_player_contributions = SeasonPlayerContributions(
                 self.league, self.league.start_week, self.league.week_for_report
             ).calculate()
+
+        # calculate league-wide season-to-date stats about how players moved through the league's lineups
+        if (
+            self.settings.report_settings.league_most_traveled_players_bool
+            or self.settings.report_settings.league_left_on_the_bench_bool
+        ):
+            season_player_journeys = SeasonPlayerJourneys(
+                self.league, self.league.start_week, self.league.week_for_report
+            )
+            report_data.data_for_most_traveled_players = season_player_journeys.get_most_traveled_players()
+            report_data.data_for_left_on_the_bench = season_player_journeys.get_left_on_bench_players()
 
         filename = (
             self.league.name.replace(" ", "-")

@@ -210,6 +210,8 @@ class ReportSettings(CustomSettings):
     league_weekly_top_scorers_bool: bool = Field(True, title=__qualname__)
     league_weekly_low_scorers_bool: bool = Field(True, title=__qualname__)
     league_weekly_highest_ce_bool: bool = Field(True, title=__qualname__)
+    league_most_traveled_players_bool: bool = Field(True, title=__qualname__)
+    league_left_on_the_bench_bool: bool = Field(True, title=__qualname__)
     league_time_series_charts_bool: bool = Field(True, title=__qualname__)
     team_points_by_position_charts_bool: bool = Field(True, title=__qualname__)
     team_bad_boy_stats_bool: bool = Field(True, title=__qualname__)
