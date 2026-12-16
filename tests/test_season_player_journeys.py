@@ -112,3 +112,14 @@ def test_week_range_and_limit():
     journeys = SeasonPlayerJourneys(_league(), start_week=1, week_for_report=1)
     assert journeys.get_most_traveled_players() == []
     assert [p.full_name for p in journeys.get_left_on_bench_players(limit=1)] == ["Sleeper"]
+
+
+def test_position_filters():
+    journeys = SeasonPlayerJourneys(_league(), start_week=1, week_for_report=3)
+
+    assert [p.full_name for p in journeys.get_most_traveled_players(exclude_positions=["QB"])] == ["Journeyman"]
+    assert [p.full_name for p in journeys.get_most_traveled_players(include_positions=["QB"])] == ["Nomad"]
+    assert journeys.get_most_traveled_players(include_positions=["K", "D/ST"]) == []
+
+    assert [p.full_name for p in journeys.get_left_on_bench_players(exclude_positions=["QB"])] == ["Sleeper"]
+    assert [p.full_name for p in journeys.get_left_on_bench_players(include_positions=["QB"])] == ["Nomad"]

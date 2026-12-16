@@ -355,8 +355,21 @@ class FantasyFootballReport(object):
             season_player_journeys = SeasonPlayerJourneys(
                 self.league, self.league.start_week, self.league.week_for_report
             )
-            report_data.data_for_most_traveled_players = season_player_journeys.get_most_traveled_players()
-            report_data.data_for_left_on_the_bench = season_player_journeys.get_left_on_bench_players()
+            # kickers and defenses change hands far more often than other positions, and quarterbacks sit on benches
+            # far more often, so each gets its own list
+            kicker_and_defense_positions = ["K", "D/ST"]
+            report_data.data_for_most_traveled_players = {
+                "players": season_player_journeys.get_most_traveled_players(
+                    exclude_positions=kicker_and_defense_positions
+                ),
+                "kickers_and_defenses": season_player_journeys.get_most_traveled_players(
+                    include_positions=kicker_and_defense_positions
+                ),
+            }
+            report_data.data_for_left_on_the_bench = {
+                "players": season_player_journeys.get_left_on_bench_players(exclude_positions=["QB"]),
+                "quarterbacks": season_player_journeys.get_left_on_bench_players(include_positions=["QB"]),
+            }
 
         filename = (
             self.league.name.replace(" ", "-")

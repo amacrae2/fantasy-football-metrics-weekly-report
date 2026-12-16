@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Collection, Dict, List, Optional
 
 from ffmwr.models.base.model import BaseLeague, BasePlayer, BaseTeam
 from ffmwr.utilities.logger import get_logger
@@ -111,11 +111,33 @@ class SeasonPlayerJourneys(object):
                         if team_id not in journey.started_by_team_ids:
                             journey.started_by_team_ids.append(team_id)
 
-    def get_most_traveled_players(self, limit: Optional[int] = 10) -> List[MostTraveledPlayer]:
+    @staticmethod
+    def _position_matches(
+        position: str,
+        include_positions: Optional[Collection[str]] = None,
+        exclude_positions: Optional[Collection[str]] = None,
+    ) -> bool:
+        if include_positions is not None and position not in include_positions:
+            return False
+        if exclude_positions is not None and position in exclude_positions:
+            return False
+        return True
+
+    def get_most_traveled_players(
+        self,
+        limit: Optional[int] = 10,
+        include_positions: Optional[Collection[str]] = None,
+        exclude_positions: Optional[Collection[str]] = None,
+    ) -> List[MostTraveledPlayer]:
         """Players started by at least two different managers, ranked by the number of managers who started them (then
-        by starts and points as a starter)."""
+        by starts and points as a starter), optionally limited to or excluding some positions."""
         traveled = sorted(
-            [journey for journey in self.journeys.values() if journey.num_managers_started_by > 1],
+            [
+                journey
+                for journey in self.journeys.values()
+                if journey.num_managers_started_by > 1
+                and self._position_matches(journey.position, include_positions, exclude_positions)
+            ],
             key=lambda x: (-x.num_managers_started_by, -x.starts, -x.starter_points, x.full_name),
         )
         return [
@@ -130,11 +152,21 @@ class SeasonPlayerJourneys(object):
             for journey in traveled[:limit]
         ]
 
-    def get_left_on_bench_players(self, limit: Optional[int] = 10) -> List[LeftOnBenchPlayer]:
+    def get_left_on_bench_players(
+        self,
+        limit: Optional[int] = 10,
+        include_positions: Optional[Collection[str]] = None,
+        exclude_positions: Optional[Collection[str]] = None,
+    ) -> List[LeftOnBenchPlayer]:
         """Players who scored the most points while on benches across the league, with the manager who benched the
-        most of those points."""
+        most of those points, optionally limited to or excluding some positions."""
         benched = sorted(
-            [journey for journey in self.journeys.values() if journey.bench_points > 0],
+            [
+                journey
+                for journey in self.journeys.values()
+                if journey.bench_points > 0
+                and self._position_matches(journey.position, include_positions, exclude_positions)
+            ],
             key=lambda x: (-x.bench_points, -x.times_benched, x.full_name),
         )
 
