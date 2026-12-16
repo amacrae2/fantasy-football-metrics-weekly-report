@@ -12,6 +12,7 @@ class PlayerSeasonJourney:
     player_id: str
     full_name: str
     position: str
+    headshot_url: Optional[str] = None
     # points and lineup counts while in a starting lineup
     starts: int = 0
     starter_points: float = 0.0
@@ -35,6 +36,7 @@ class MostTraveledPlayer:
     starts: int
     starter_points: float
     managers: List[str]
+    headshot_url: Optional[str] = None
 
 
 @dataclass
@@ -45,6 +47,7 @@ class LeftOnBenchPlayer:
     times_benched: int
     top_bencher_manager: str
     top_bencher_points: float
+    headshot_url: Optional[str] = None
 
 
 class SeasonPlayerJourneys(object):
@@ -92,11 +95,13 @@ class SeasonPlayerJourneys(object):
                             player_id=player_key,
                             full_name=player.full_name or "N/A",
                             position=player.primary_position or player.display_position or "N/A",
+                            headshot_url=player.headshot_url,
                         )
                         self.journeys[player_key] = journey
                     else:
                         journey.full_name = player.full_name or journey.full_name
                         journey.position = player.primary_position or journey.position
+                        journey.headshot_url = player.headshot_url or journey.headshot_url
 
                     points = float(player.points or 0)
                     if player.selected_position in self.bench_positions:
@@ -148,6 +153,7 @@ class SeasonPlayerJourneys(object):
                 starts=journey.starts,
                 starter_points=round(journey.starter_points, 2),
                 managers=[self._get_manager_name(team_id) for team_id in journey.started_by_team_ids],
+                headshot_url=journey.headshot_url,
             )
             for journey in traveled[:limit]
         ]
@@ -183,6 +189,7 @@ class SeasonPlayerJourneys(object):
                     times_benched=journey.times_benched,
                     top_bencher_manager=self._get_manager_name(top_bencher_team_id),
                     top_bencher_points=round(top_bencher_points, 2),
+                    headshot_url=journey.headshot_url,
                 )
             )
         return left_on_bench_players
