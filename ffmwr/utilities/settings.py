@@ -216,6 +216,7 @@ class ReportSettings(CustomSettings):
     team_beef_stats_bool: bool = Field(True, title=__qualname__)
     team_high_roller_stats_bool: bool = Field(True, title=__qualname__)
     team_boom_or_bust_bool: bool = Field(True, title=__qualname__)
+    team_season_player_contributions_bool: bool = Field(True, title=__qualname__)
 
     font: str = Field("helvetica", title=__qualname__, description="set font for report (defaults to Helvetica)")
     supported_fonts_list: List[str] = Field(
