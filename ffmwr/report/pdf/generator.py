@@ -1419,13 +1419,15 @@ class PdfGenerator(object):
                 and bool(self.data_for_season_player_contributions.get(str(team_id)))
             )
 
-            # number the team pages (Part 1, Part 2, etc.) when a team has more than one page
+            # the team summary page holds the team graphics followed by the team tables
+            has_team_summary_page = has_team_graphics_page or has_team_tables_page
+
+            # number the team pages (Part 1, Part 2) when a team has more than one page
             team_pages = [
                 page
                 for page, has_page in [
-                    ("graphics", has_team_graphics_page),
+                    ("summary", has_team_summary_page),
                     ("contributions", has_team_contributions_page),
-                    ("tables", has_team_tables_page),
                 ]
                 if has_page
             ]
@@ -1445,8 +1447,8 @@ class PdfGenerator(object):
                 )
                 self.toc.add_toc_entry(team_result.name, "teams", truncate_title=True, team_page=page_number)
 
-            if has_team_graphics_page:
-                add_team_page_title("graphics")
+            if has_team_summary_page:
+                add_team_page_title("summary")
 
             if self.settings.report_settings.team_points_by_position_charts_bool:
                 labels = []
@@ -1459,12 +1461,12 @@ class PdfGenerator(object):
                 team_table = Table(
                     [
                         [
-                            self.create_title("Weekly Points by Position", title_width=2.00),
-                            self.create_title("Season Average Points by Position", title_width=2.00),
+                            self.create_title("Weekly Points by Position", title_width=4.00),
+                            self.create_title("Season Average Points by Position", title_width=4.00),
                         ],
                         [
-                            BreakdownPieDrawing(labels, weekly_data, font=self.font),
-                            BreakdownPieDrawing(labels, season_data, font=self.font),
+                            BreakdownPieDrawing(labels, weekly_data, height=160, font=self.font),
+                            BreakdownPieDrawing(labels, season_data, height=160, font=self.font),
                         ],
                     ],
                     colWidths=[4.25 * inch, 4.25 * inch],
@@ -1478,7 +1480,7 @@ class PdfGenerator(object):
                     ),
                 )
                 doc_elements.append(KeepTogether(team_table))
-                doc_elements.append(self.spacer_quarter_inch)
+                doc_elements.append(self.spacer_tenth_inch)
 
             if self.settings.report_settings.team_boom_or_bust_bool:
                 if player_info:
@@ -1537,7 +1539,7 @@ class PdfGenerator(object):
                         self.data_dir,
                         self.week_for_report,
                         self.settings.report_settings.image_quality,
-                        1.5 * inch,
+                        1.1 * inch,
                         best_weekly_player.full_name,
                         self.report_data.league.offline,
                     )
@@ -1546,7 +1548,7 @@ class PdfGenerator(object):
                         self.data_dir,
                         self.week_for_report,
                         self.settings.report_settings.image_quality,
-                        1.5 * inch,
+                        1.1 * inch,
                         worst_weekly_player.full_name,
                         self.report_data.league.offline,
                     )
@@ -1666,25 +1668,10 @@ class PdfGenerator(object):
 
                     table = Table(data, colWidths=4.0 * inch)
                     table.setStyle(self.boom_bust_table_style)
-                    doc_elements.append(self.spacer_half_inch)
                     doc_elements.append(self.create_title("Boom... or Bust", 8.5, "section"))
                     doc_elements.append(self.spacer_tenth_inch)
                     doc_elements.append(KeepTogether(table))
-
-            if has_team_graphics_page:
-                doc_elements.append(self.add_page_break())
-
-            if has_team_contributions_page:
-                add_team_page_title("contributions")
-                doc_elements.extend(
-                    self.create_season_player_contributions_elements(
-                        self.data_for_season_player_contributions.get(str(team_id))
-                    )
-                )
-                doc_elements.append(self.add_page_break())
-
-            if has_team_tables_page:
-                add_team_page_title("tables")
+                    doc_elements.append(self.spacer_quarter_inch)
 
             if (
                 self.settings.report_settings.league_bad_boy_rankings_bool
@@ -1787,7 +1774,16 @@ class PdfGenerator(object):
                         doc_elements.append(KeepTogether(high_rollers_table))
                         doc_elements.append(self.spacer_tenth_inch)
 
-            if has_team_tables_page:
+            if has_team_summary_page:
+                doc_elements.append(self.add_page_break())
+
+            if has_team_contributions_page:
+                add_team_page_title("contributions")
+                doc_elements.extend(
+                    self.create_season_player_contributions_elements(
+                        self.data_for_season_player_contributions.get(str(team_id))
+                    )
+                )
                 doc_elements.append(self.add_page_break())
 
     def generate_pdf(self, filename_with_path: Path, line_chart_data_list: List[List[Any]]) -> Path:
