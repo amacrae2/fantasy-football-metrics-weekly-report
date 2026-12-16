@@ -20,10 +20,8 @@ from pathlib import Path
 from tomllib import load as load_toml
 from typing import Optional
 
-# from ffmwr.integrations.discord import DiscordIntegration
-# from ffmwr.integrations.drive import GoogleDriveIntegration
-# from ffmwr.integrations.groupme import GroupMeIntegration
-# from ffmwr.integrations.slack import SlackIntegration
+# integrations are imported only when they are used (see the uploads at the end of main) so that the app still runs
+# when an integration's dependencies are not available
 from ffmwr.report.builder import FantasyFootballReport
 from ffmwr.utilities.app import check_github_for_updates
 from ffmwr.utilities.logger import get_logger
@@ -461,6 +459,8 @@ def main() -> None:
     upload_message = ""
     if app_settings.integration_settings.google_drive_upload_bool:
         if not args.skip_uploads and not args.test:
+            from ffmwr.integrations.drive import GoogleDriveIntegration
+
             google_drive_integration = GoogleDriveIntegration(
                 app_settings, root_directory, report.league.week_for_report
             )
@@ -473,6 +473,8 @@ def main() -> None:
 
     if app_settings.integration_settings.slack_post_bool:
         if not args.skip_uploads and not args.test:
+            from ffmwr.integrations.slack import SlackIntegration
+
             slack_integration = SlackIntegration(app_settings, root_directory, report.league.week_for_report)
 
             # post PDF or link to PDF to Slack
@@ -503,6 +505,8 @@ def main() -> None:
 
     if app_settings.integration_settings.groupme_post_bool:
         if not args.skip_uploads and not args.test:
+            from ffmwr.integrations.groupme import GroupMeIntegration
+
             groupme_integration = GroupMeIntegration(app_settings, root_directory, report.league.week_for_report)
 
             # post PDF or link to PDF to GroupMe
@@ -533,6 +537,8 @@ def main() -> None:
 
     if app_settings.integration_settings.discord_post_bool:
         if not args.skip_uploads and not args.test:
+            from ffmwr.integrations.discord import DiscordIntegration
+
             discord_integration = DiscordIntegration(app_settings, root_directory, report.league.week_for_report)
 
             # post PDF or link to PDF to Discord

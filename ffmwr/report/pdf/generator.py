@@ -191,6 +191,20 @@ def _save_thumbnail(source_path: Path, thumbnail_path: Path, size_px: int, image
     background.save(thumbnail_path, quality=image_quality, optimize=True)
 
 
+def format_pct_vs_avg(points: float, average_points: float) -> str:
+    """Format how far points are above (+) or below (-) a season average as a signed percentage, e.g. "+12.50%" or
+    "-7.12%". The percentage is relative to the size of the average, so it keeps the right sign when the average is
+    negative."""
+    if average_points == 0:
+        if points > 0:
+            return "+∞%"
+        elif points < 0:
+            return "-∞%"
+        return "+0.00%"
+
+    return f"{(points - average_points) / abs(average_points) * 100:+.2f}%"
+
+
 # noinspection PyPep8Naming,PyUnresolvedReferences
 class HyperlinkedImage(ReportLabImage, object):
     """Class written by Dennis Golomazov on stackoverflow here: https://stackoverflow.com/a/39134216
@@ -1812,57 +1826,21 @@ class PdfGenerator(object):
                         any(player.season_points for player in starting_players)
                         and starting_players[0].week_for_report > 1
                     ):
-                        if best_weekly_player.season_average_points > 0:
-                            boom_pct_above_avg = round(
-                                (
-                                    (best_weekly_player.points - best_weekly_player.season_average_points)
-                                    / best_weekly_player.season_average_points
-                                )
-                                * 100,
-                                2,
-                            )
-                        elif best_weekly_player.season_average_points == 0:
-                            boom_pct_above_avg = "∞"
-                        else:
-                            boom_pct_above_avg = round(
-                                (
-                                    (best_weekly_player.season_average_points - best_weekly_player.points)
-                                    / best_weekly_player.season_average_points
-                                )
-                                * -100,
-                                2,
-                            )
-
-                        if worst_weekly_player.season_average_points > 0:
-                            bust_pct_above_avg = round(
-                                (
-                                    (worst_weekly_player.season_average_points - worst_weekly_player.points)
-                                    / worst_weekly_player.season_average_points
-                                )
-                                * 100,
-                                2,
-                            )
-                        elif worst_weekly_player.season_average_points == 0:
-                            bust_pct_above_avg = "∞"
-                        else:
-                            bust_pct_above_avg = round(
-                                (
-                                    (worst_weekly_player.season_average_points - worst_weekly_player.points)
-                                    / worst_weekly_player.season_average_points
-                                )
-                                * -100,
-                                2,
-                            )
-
+                        boom_pct_vs_avg = format_pct_vs_avg(
+                            best_weekly_player.points, best_weekly_player.season_average_points
+                        )
+                        bust_pct_vs_avg = format_pct_vs_avg(
+                            worst_weekly_player.points, worst_weekly_player.season_average_points
+                        )
                         data.append(
                             [
                                 (
                                     f"{round(best_weekly_player.points, 2)} "
-                                    f"({best_weekly_player.season_average_points} avg: +{boom_pct_above_avg}%)"
+                                    f"({best_weekly_player.season_average_points} avg: {boom_pct_vs_avg})"
                                 ),
                                 (
                                     f"{round(worst_weekly_player.points, 2)} "
-                                    f"({worst_weekly_player.season_average_points} avg: -{bust_pct_above_avg}%)"
+                                    f"({worst_weekly_player.season_average_points} avg: {bust_pct_vs_avg})"
                                 ),
                             ]
                         )
