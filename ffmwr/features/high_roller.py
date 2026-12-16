@@ -111,13 +111,31 @@ class HighRollerFeature(BaseFeature):
         )
         headers = {"user-agent": user_agent}
 
-        response = requests.get(self.feature_web_base_url, headers=headers)
+        # when Spotrac does not return its fines table (e.g. it refuses an automated request, which happens to some
+        # requests from CI servers), continue the report without fines instead of failing, and do not save the empty
+        # result, so the next run tries Spotrac again instead of reusing it for the rest of the week
+        self.fines_retrieval_failed = False
+        if "fines_retrieval_failed" not in self.excluded_attributes:
+            self.excluded_attributes.append("fines_retrieval_failed")
+
+        try:
+            response = requests.get(self.feature_web_base_url, headers=headers, timeout=60)
+        except requests.RequestException as e:
+            self._warn_fines_unavailable(f"the request failed ({e})")
+            return
 
         html_soup = BeautifulSoup(response.text, "html.parser")
         logger.debug(f"Response URL: {response.url}")
         logger.debug(f"Response (HTML):\n{html_soup.prettify()}")
 
-        fined_players = html_soup.find("tbody").find_all("tr", {"class": ""})
+        fines_table_body = html_soup.find("tbody")
+        if not response.ok or fines_table_body is None:
+            self._warn_fines_unavailable(
+                f"the response had no fines table (HTTP {response.status_code}, {len(response.content)} bytes)"
+            )
+            return
+
+        fined_players = fines_table_body.find_all("tr", {"class": ""})
 
         def _cell_text(row, css_class: str) -> str:
             cell = row.find("td", {"class": css_class})
@@ -209,6 +227,19 @@ class HighRollerFeature(BaseFeature):
                     if player["worst_violation_fine"] >= self.feature_data[player_team_abbr]["worst_violation_fine"]:
                         self.feature_data[player_team_abbr]["worst_violation"] = player["worst_violation"]
                         self.feature_data[player_team_abbr]["worst_violation_fine"] = player["worst_violation_fine"]
+
+    def _warn_fines_unavailable(self, reason: str) -> None:
+        self.fines_retrieval_failed = True
+        logger.warning(
+            f"Unable to retrieve NFL fines from {self.feature_web_base_url} because {reason}. Continuing without High "
+            f"Roller fines this run."
+        )
+
+    def _save_feature_data(self) -> None:
+        if getattr(self, "fines_retrieval_failed", False):
+            logger.debug("Not saving High Roller data because NFL fines could not be retrieved.")
+            return
+        super()._save_feature_data()
 
     def get_player_worst_violation(
         self, player_first_name: str, player_last_name: str, player_team_abbr: str, player_position: str
