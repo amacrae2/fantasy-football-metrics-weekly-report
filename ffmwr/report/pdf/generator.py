@@ -9,7 +9,7 @@ import urllib.request
 from copy import deepcopy
 from pathlib import Path
 from random import choice
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union
 from urllib.error import URLError
 
 from PIL import Image, ImageFile
@@ -24,9 +24,9 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Flowable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-from reportlab.platypus.flowables import Image as ReportLabImage
-from reportlab.platypus.flowables import KeepTogether
+from reportlab.platypus.flowables import Image as ReportLabImage, KeepTogether
 
+from ffmwr.calculate.season_player_contributions import PositionSeasonContribution
 from ffmwr.models.base.model import BaseLeague, BasePlayer, BaseTeam
 from ffmwr.report.data import ReportData
 from ffmwr.report.pdf.charts.bar import HorizontalBarChart3DGenerator
@@ -111,6 +111,100 @@ def get_player_image(
     return scaled_img
 
 
+# headshot urls that could not be retrieved during this run, so each one is only tried once
+_failed_player_thumbnail_urls: Set[str] = set()
+
+
+def get_player_thumbnail(
+    url: Optional[str],
+    data_dir: Path,
+    image_quality: int,
+    max_width: float,
+    max_height: float,
+    player_name: str = None,
+    offline: bool = False,
+) -> Union[ReportLabImage, str]:
+    """Get a small player headshot to show next to a player's name in a table. Thumbnails are cached for the whole
+    season (headshots rarely change), so each player's image is downloaded at most once per season. If a headshot is
+    not available, the "photo not available" placeholder is used, and if a player has no headshot url, an empty cell
+    is returned. Unlike get_player_image, a missing headshot never stops the report, even when running offline."""
+    if not url:
+        return ""
+
+    thumbnails_dir = Path(data_dir) / "player_headshots"
+    thumbnails_dir.mkdir(parents=True, exist_ok=True)
+
+    # thumbnails are stored at 300 dpi of their largest display size so they stay sharp in print
+    thumbnail_size_px = int(max(max_width, max_height) / inch * 300)
+
+    img_name = url.split("/")[-1]
+    thumbnail_path = thumbnails_dir / f"{img_name.split('.')[0]}_thumb.jpg"
+
+    if not thumbnail_path.exists():
+        source_path = thumbnails_dir / img_name
+        try:
+            if not source_path.exists():
+                if offline or url in _failed_player_thumbnail_urls:
+                    raise FileNotFoundError(f"No saved headshot at {source_path}.")
+                logger.debug(f'Retrieving player headshot thumbnail for "{player_name}"')
+                urllib.request.urlretrieve(url, source_path)
+
+            _save_thumbnail(source_path, thumbnail_path, thumbnail_size_px, image_quality)
+            # the full-size download is only needed to create the thumbnail
+            source_path.unlink(missing_ok=True)
+        except Exception as e:
+            if url not in _failed_player_thumbnail_urls:
+                logger.warning(
+                    f"Unable to get player headshot thumbnail{f' for {player_name}' if player_name else ''} "
+                    f"from {url}: {e}"
+                )
+            _failed_player_thumbnail_urls.add(url)
+            thumbnail_path = thumbnails_dir / "photo-not-available_thumb.jpg"
+            if not thumbnail_path.exists():
+                _save_thumbnail(
+                    Path("resources") / "images" / "photo-not-available.png",
+                    thumbnail_path,
+                    thumbnail_size_px,
+                    image_quality,
+                )
+
+    img_width, img_height = ImageReader(thumbnail_path).getSize()
+    scale = min(max_width / img_width, max_height / img_height)
+
+    return ReportLabImage(thumbnail_path, width=img_width * scale, height=img_height * scale)
+
+
+def _save_thumbnail(source_path: Path, thumbnail_path: Path, size_px: int, image_quality: int) -> None:
+    img = Image.open(source_path)
+    if img.mode != "RGBA":
+        img = img.convert("RGBA")
+    # flatten any transparency onto a white background
+    background = Image.new("RGB", img.size, "WHITE")
+    background.paste(img, (0, 0), img)
+    # crop to a square so the player's face fills the small thumbnail: centered horizontally for wide headshots (e.g.
+    # ESPN), and from the top for tall ones (e.g. Yahoo)
+    width, height = background.size
+    side = min(width, height)
+    left = (width - side) // 2
+    background = background.crop((left, 0, left + side, side))
+    background.thumbnail((size_px, size_px))
+    background.save(thumbnail_path, quality=image_quality, optimize=True)
+
+
+def format_pct_vs_avg(points: float, average_points: float) -> str:
+    """Format how far points are above (+) or below (-) a season average as a signed percentage, e.g. "+12.50%" or
+    "-7.12%". The percentage is relative to the size of the average, so it keeps the right sign when the average is
+    negative."""
+    if average_points == 0:
+        if points > 0:
+            return "+∞%"
+        elif points < 0:
+            return "-∞%"
+        return "+0.00%"
+
+    return f"{(points - average_points) / abs(average_points) * 100:+.2f}%"
+
+
 # noinspection PyPep8Naming,PyUnresolvedReferences
 class HyperlinkedImage(ReportLabImage, object):
     """Class written by Dennis Golomazov on stackoverflow here: https://stackoverflow.com/a/39134216
@@ -148,6 +242,7 @@ class HyperlinkedImage(ReportLabImage, object):
         super(HyperlinkedImage, self).drawOn(canvas, x, y, _sW)
 
 
+# noinspection PyTypeChecker
 class PdfGenerator(object):
     # noinspection SpellCheckingInspection
     def __init__(
@@ -489,6 +584,15 @@ class PdfGenerator(object):
         # general table style
         self.style = TableStyle(table_style_list)
 
+        # separate copy of the general table style for the season player stats tables, since some report sections add
+        # font size reductions to self.style, which would leave these tables' wrapped (Paragraph) cells out of step
+        self.season_player_stats_table_style_list = deepcopy(table_style_list)
+
+        # small player headshots shown next to player names in tables
+        self.headshot_col_width = 0.32 * inch
+        self.headshot_thumbnail_max_width = 0.20 * inch
+        self.headshot_thumbnail_max_height = 0.20 * inch
+
         # table style for left aligned final column
         style_left_alight_right_col_list = deepcopy(table_style_list)
         style_left_alight_right_col_list.append(("ALIGN", (-1, 1), (-1, -1), "LEFT"))
@@ -577,6 +681,29 @@ class PdfGenerator(object):
         self.weekly_top_scorer_headers = [["Week", "Team", "Manager", "Score"]]
         self.weekly_low_scorer_headers = [["Week", "Team", "Manager", "Score"]]
         self.weekly_highest_ce_headers = [["Week", "Team", "Manager", "Coaching Efficiency (%)"]]
+        self.most_traveled_players_headers = [
+            ["Place", "Player", "Pos.", "# Mgrs.", "Starts", "Starter Pts", "Started By (in order)"]
+        ]
+        self.left_on_the_bench_headers = [
+            ["Place", "Player", "Pos.", "Bench Pts", "Times Benched", "Most Benched By (pts)"]
+        ]
+        self.widths_most_traveled_players = [
+            0.45 * inch,  # Place
+            1.70 * inch,  # Player
+            0.50 * inch,  # Position
+            0.60 * inch,  # Number of managers
+            0.60 * inch,  # Starts
+            0.90 * inch,  # Starter points
+            3.00 * inch,  # Started by
+        ]  # 7.75 inches
+        self.widths_left_on_the_bench = [
+            0.45 * inch,  # Place
+            1.85 * inch,  # Player
+            0.60 * inch,  # Position
+            0.95 * inch,  # Bench points
+            1.20 * inch,  # Times benched
+            2.70 * inch,  # Most benched by
+        ]  # 7.75 inches
         self.tie_for_first_footer = "<i>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;*Tie(s).</i>"
 
         # options: "document", "section", or None
@@ -653,6 +780,9 @@ class PdfGenerator(object):
         self.data_for_season_weekly_top_scorers = report_data.data_for_season_weekly_top_scorers
         self.data_for_season_weekly_low_scorers = report_data.data_for_season_weekly_low_scorers
         self.data_for_season_weekly_highest_ce = report_data.data_for_season_weekly_highest_ce
+        self.data_for_season_player_contributions = report_data.data_for_season_player_contributions or {}
+        self.data_for_most_traveled_players = report_data.data_for_most_traveled_players or {}
+        self.data_for_left_on_the_bench = report_data.data_for_left_on_the_bench or {}
 
         # dynamically create table styles based on number of ties in metrics
         self.style_efficiency_dqs = None
@@ -785,10 +915,10 @@ class PdfGenerator(object):
         headers: List[List[str]],
         data: Any,
         table_style: TableStyle,
-        table_style_ties: Union[TableStyle, None],
+        table_style_ties: Optional[TableStyle],
         col_widths: List[float],
-        subtitle_text: Union[str, List[str]] = None,
-        subsubtitle_text: Union[str, List[str]] = None,
+        subtitle_text: Optional[str | List[str]] = None,
+        subsubtitle_text: Optional[str | List[str]] = None,
         header_text: str = None,
         footer_text: str = None,
         row_heights: List[List[float]] = None,
@@ -798,7 +928,7 @@ class PdfGenerator(object):
     ) -> KeepTogether:
         logger.debug(
             f'Creating report section: "{title_text if title_text else metric_type}" with '
-            f"data:\n{json.dumps(data, indent=2)}\n"
+            f"data:\n{json.dumps(data, indent=2, default=str)}\n"
         )
 
         if not sesqui_max_chars_col_ndxs:
@@ -947,10 +1077,26 @@ class PdfGenerator(object):
                 tabbu_column_table.setStyle(TableStyle(tabbu_column_table_style_list))
                 team[-1] = tabbu_column_table
 
+        if metric_type in ["most_traveled_players", "left_on_the_bench"]:
+            # wrap the final (manager names) column so long lists of managers are not truncated
+            temp_data = []
+            for row_ndx, row in enumerate(data):
+                cell_style = ParagraphStyle(
+                    name="wrapped_cell",
+                    fontName=self.font_italic if row_ndx == 0 else self.font,
+                    fontSize=self.font_size - 2,
+                    leading=self.font_size,
+                    alignment=TA_CENTER,
+                    textColor=colors.green if row_ndx == 0 else colors.black,
+                )
+                temp_data.append(row[:-1] + [Paragraph(str(row[-1]), cell_style)])
+            data = temp_data
+
         if metric_type == "high_roller":
             font_reduction = 0
-            for x in range(1, (len(data[0][5:]) % 6) + 2):
-                font_reduction += 1
+            if data:
+                for x in range(1, (len(data[0][5:]) % 6) + 2):
+                    font_reduction += 1
             table_style.add("FONTSIZE", (0, 0), (-1, -1), (self.font_size - 2) - font_reduction)
 
             temp_data = []
@@ -1013,7 +1159,7 @@ class PdfGenerator(object):
 
         # elements.append(table_with_info)
 
-    def get_tied_metric_footer(self, metric_type: str) -> Union[Paragraph, None]:
+    def get_tied_metric_footer(self, metric_type: str) -> Optional[Paragraph]:
         if metric_type in ["scores", "coaching_efficiency"]:
             if not self.break_ties:
                 return Paragraph(self.tie_for_first_footer, self.text_style_normal)
@@ -1028,8 +1174,8 @@ class PdfGenerator(object):
         title_width: float = 8.5,
         element_type: str = None,
         anchor: str = "",
-        subtitle_text: Union[List, str] = None,
-        subsubtitle_text: Union[List, str] = None,
+        subtitle_text: Optional[List | str] = None,
+        subsubtitle_text: Optional[List | str] = None,
     ) -> Table:
         if element_type == "document":
             title_text_style = self.text_style_h1
@@ -1272,7 +1418,7 @@ class PdfGenerator(object):
         return horizontal_bar_chart
 
     @staticmethod
-    def get_img(path: Union[Path, str], width: float = 1.0 * inch, hyperlink: str = None) -> ReportLabImage:
+    def get_img(path: Path | str, width: float = 1.0 * inch, hyperlink: str = None) -> ReportLabImage:
         img = ImageReader(path)
         iw, ih = img.getSize()
         aspect = ih / float(iw)
@@ -1283,6 +1429,175 @@ class PdfGenerator(object):
             image = ReportLabImage(path, width=width, height=(width * aspect))
 
         return image
+
+    def get_player_thumbnail_cell(self, headshot_url: Optional[str], player_name: str = None) -> Any:
+        return get_player_thumbnail(
+            headshot_url,
+            self.data_dir,
+            self.settings.report_settings.image_quality,
+            self.headshot_thumbnail_max_width,
+            self.headshot_thumbnail_max_height,
+            player_name,
+            self.report_data.league.offline,
+        )
+
+    def add_headshot_column(
+        self,
+        header_rows: List[List[Any]],
+        data_rows: List[List[Any]],
+        col_widths: List[float],
+        player_col_ndx: int,
+        headshot_urls: List[Optional[str]],
+        header_row_offset: int = 0,
+    ) -> Tuple[List[List[Any]], List[List[Any]], List[float], List[Tuple[Any, ...]]]:
+        """Add a column of small player headshots just before the player name column of a table. The headshot column
+        takes its width from the player name column, and the player name header spans both columns. Returns the new
+        header rows, data rows, column widths, and the table style commands for the headshot column. Does nothing when
+        player headshots in tables are turned off. Use header_row_offset when the table has rows (e.g. a title row)
+        above the header rows."""
+        if not self.settings.report_settings.player_headshots_in_tables_bool:
+            return header_rows, data_rows, col_widths, []
+
+        new_header_rows = []
+        for header_row in header_rows:
+            new_header_rows.append(header_row[: player_col_ndx + 1] + [""] + header_row[player_col_ndx + 1 :])
+
+        new_data_rows = []
+        for row, headshot_url in zip(data_rows, headshot_urls):
+            player_name = row[player_col_ndx] if isinstance(row[player_col_ndx], str) else None
+            new_data_rows.append(
+                row[:player_col_ndx]
+                + [self.get_player_thumbnail_cell(headshot_url, player_name)]
+                + row[player_col_ndx:]
+            )
+
+        new_col_widths = (
+            col_widths[:player_col_ndx]
+            + [self.headshot_col_width, col_widths[player_col_ndx] - self.headshot_col_width]
+            + col_widths[player_col_ndx + 1 :]
+        )
+
+        headshot_styles = [
+            ("SPAN", (player_col_ndx, row_ndx + header_row_offset), (player_col_ndx + 1, row_ndx + header_row_offset))
+            for row_ndx in range(len(header_rows))
+        ]
+        # keep rows with headshots about as tall as text-only rows, with the text centered next to the headshot
+        first_data_row_ndx = len(header_rows) + header_row_offset
+        headshot_styles.extend(
+            [
+                ("TOPPADDING", (0, first_data_row_ndx), (-1, -1), 1),
+                ("BOTTOMPADDING", (0, first_data_row_ndx), (-1, -1), 1),
+                ("VALIGN", (0, first_data_row_ndx), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (player_col_ndx, first_data_row_ndx), (player_col_ndx, -1), 0),
+                ("RIGHTPADDING", (player_col_ndx, first_data_row_ndx), (player_col_ndx, -1), 0),
+            ]
+        )
+
+        return new_header_rows, new_data_rows, new_col_widths, headshot_styles
+
+    def create_season_player_contributions_elements(
+        self, team_position_contributions: List[PositionSeasonContribution]
+    ) -> List[Flowable]:
+        """Creates a grid of per-position tables ranking each player by the season-to-date points they contributed to a
+        team, where points are only counted for weeks in which the player was in the starting lineup."""
+        elements: List[Flowable] = []
+
+        start_week = self.report_data.league.start_week
+        weeks_text = (
+            f"Week {self.week_for_report}"
+            if start_week == self.week_for_report
+            else f"Weeks {start_week}-{self.week_for_report}"
+        )
+        team_total = sum(position.total_points for position in team_position_contributions)
+
+        elements.append(
+            self.create_title(
+                "Season Points Contributed by Position",
+                8.5,
+                "section",
+                subtitle_text=[
+                    f"{weeks_text} | {team_total:.2f} total points from starters",
+                    "(player points only count for weeks in which that player was in the starting lineup)",
+                ],
+            )
+        )
+        elements.append(self.spacer_tenth_inch)
+
+        col_widths = [0.45 * inch, 1.85 * inch, 0.60 * inch, 0.80 * inch]
+        position_tables = []
+        for position in team_position_contributions:
+            pct_of_team = (position.total_points / team_total * 100) if team_total else 0.0
+            player_rows = [
+                [
+                    rank,
+                    truncate_cell_for_display(
+                        player.full_name or "N/A", max_chars=self.settings.report_settings.max_data_chars
+                    ),
+                    player.weeks_started,
+                    f"{player.points:.2f}",
+                ]
+                for rank, player in enumerate(position.players, start=1)
+            ]
+            header_rows, player_rows, table_col_widths, headshot_styles = self.add_headshot_column(
+                [["Rank", "Player", "Starts", "Points"]],
+                player_rows,
+                col_widths,
+                1,
+                [player.headshot_url for player in position.players],
+                header_row_offset=1,
+            )
+            player_name_col_ndx = 2 if headshot_styles else 1
+            title_text = f"{position.position}: {position.total_points:.2f} pts ({pct_of_team:.1f}%)"
+            title_row = [title_text] + [""] * (len(table_col_widths) - 1)
+            table_data = [title_row] + header_rows + player_rows
+
+            position_table = Table(table_data, colWidths=table_col_widths, repeatRows=2)
+            position_table.setStyle(
+                TableStyle(
+                    [
+                        ("SPAN", (0, 0), (-1, 0)),
+                        ("FONT", (0, 0), (-1, -1), self.font),
+                        ("FONT", (0, 0), (-1, 1), self.font_bold),
+                        ("FONTSIZE", (0, 0), (-1, -1), self.font_size - 2),
+                        ("FONTSIZE", (0, 0), (-1, 0), self.font_size - 1),
+                        ("TOPPADDING", (0, 0), (-1, -1), 1),
+                        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                        ("ALIGN", (player_name_col_ndx, 2), (player_name_col_ndx, -1), "LEFT"),
+                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                        ("ROWBACKGROUNDS", (0, 2), (-1, -1), [colors.white, colors.whitesmoke]),
+                        ("BACKGROUND", (0, 0), (-1, 0), colors.darkgrey),
+                        ("BACKGROUND", (0, 1), (-1, 1), colors.lightgrey),
+                        ("TEXTCOLOR", (0, 2), (-1, 2), colors.green),
+                        ("FONT", (0, 2), (-1, 2), self.font_italic),
+                        ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.black),
+                        ("BOX", (0, 0), (-1, -1), 0.5, colors.black),
+                        ("LINEBELOW", (0, 1), (-1, 1), 1.0, colors.black),
+                    ]
+                    + headshot_styles
+                )
+            )
+            position_tables.append(position_table)
+
+        # lay out the position tables two per row
+        grid_rows = []
+        for ndx in range(0, len(position_tables), 2):
+            grid_rows.append(position_tables[ndx : ndx + 2] + ([""] if ndx + 1 >= len(position_tables) else []))
+
+        if grid_rows:
+            grid = Table(
+                grid_rows,
+                colWidths=[3.875 * inch, 3.875 * inch],
+                style=TableStyle(
+                    [
+                        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0.15 * inch),
+                    ]
+                ),
+            )
+            elements.append(grid)
+
+        return elements
 
     def create_team_stats_pages(
         self,
@@ -1316,29 +1631,41 @@ class PdfGenerator(object):
                 or self.settings.report_settings.team_high_roller_stats_bool
             )
 
-            if has_team_graphics_page and not has_team_tables_page:
-                team_graphics_page_title = team_result.name
-                team_tables_page_title = None
-            elif not has_team_graphics_page and not has_team_tables_page:
-                team_graphics_page_title = None
-                team_tables_page_title = team_result.name
-            else:
-                team_graphics_page_title = f"{team_result.name} (Part 1)"
-                team_tables_page_title = f"{team_result.name} (Part 2)"
+            has_team_contributions_page = (
+                self.settings.report_settings.team_season_player_contributions_bool
+                and bool(self.data_for_season_player_contributions.get(str(team_id)))
+            )
 
-            if has_team_graphics_page:
-                title = self.create_title(
-                    "<i>" + team_graphics_page_title + "</i>",
-                    element_type="section",
-                    anchor="<a name = page.html#" + str(self.toc.get_current_anchor()) + "></a>",
+            # the team summary page holds the team graphics followed by the team tables
+            has_team_summary_page = has_team_graphics_page or has_team_tables_page
+
+            # number the team pages (Part 1, Part 2) when a team has more than one page
+            team_pages = [
+                page
+                for page, has_page in [
+                    ("summary", has_team_summary_page),
+                    ("contributions", has_team_contributions_page),
+                ]
+                if has_page
+            ]
+            team_page_numbers = (
+                {page: ndx + 1 for ndx, page in enumerate(team_pages)} if len(team_pages) > 1 else {}
+            )
+
+            def add_team_page_title(page: str) -> None:
+                page_number = team_page_numbers.get(page)
+                page_title = f"{team_result.name} (Part {page_number})" if page_number else team_result.name
+                doc_elements.append(
+                    self.create_title(
+                        "<i>" + page_title + "</i>",
+                        element_type="section",
+                        anchor="<a name = page.html#" + str(self.toc.get_current_anchor()) + "></a>",
+                    )
                 )
+                self.toc.add_toc_entry(team_result.name, "teams", truncate_title=True, team_page=page_number)
 
-                if has_team_tables_page:
-                    self.toc.add_toc_entry(team_result.name, "teams", truncate_title=True, team_page=1)
-                else:
-                    self.toc.add_toc_entry(team_result.name, "teams", truncate_title=True)
-
-                doc_elements.append(title)
+            if has_team_summary_page:
+                add_team_page_title("summary")
 
             if self.settings.report_settings.team_points_by_position_charts_bool:
                 labels = []
@@ -1351,12 +1678,12 @@ class PdfGenerator(object):
                 team_table = Table(
                     [
                         [
-                            self.create_title("Weekly Points by Position", title_width=2.00),
-                            self.create_title("Season Average Points by Position", title_width=2.00),
+                            self.create_title("Weekly Points by Position", title_width=4.00),
+                            self.create_title("Season Average Points by Position", title_width=4.00),
                         ],
                         [
-                            BreakdownPieDrawing(labels, weekly_data, font=self.font),
-                            BreakdownPieDrawing(labels, season_data, font=self.font),
+                            BreakdownPieDrawing(labels, weekly_data, height=160, font=self.font),
+                            BreakdownPieDrawing(labels, season_data, height=160, font=self.font),
                         ],
                     ],
                     colWidths=[4.25 * inch, 4.25 * inch],
@@ -1370,7 +1697,7 @@ class PdfGenerator(object):
                     ),
                 )
                 doc_elements.append(KeepTogether(team_table))
-                doc_elements.append(self.spacer_quarter_inch)
+                doc_elements.append(self.spacer_tenth_inch)
 
             if self.settings.report_settings.team_boom_or_bust_bool:
                 if player_info:
@@ -1429,7 +1756,7 @@ class PdfGenerator(object):
                         self.data_dir,
                         self.week_for_report,
                         self.settings.report_settings.image_quality,
-                        1.5 * inch,
+                        1.1 * inch,
                         best_weekly_player.full_name,
                         self.report_data.league.offline,
                     )
@@ -1438,7 +1765,7 @@ class PdfGenerator(object):
                         self.data_dir,
                         self.week_for_report,
                         self.settings.report_settings.image_quality,
-                        1.5 * inch,
+                        1.1 * inch,
                         worst_weekly_player.full_name,
                         self.report_data.league.offline,
                     )
@@ -1499,57 +1826,21 @@ class PdfGenerator(object):
                         any(player.season_points for player in starting_players)
                         and starting_players[0].week_for_report > 1
                     ):
-                        if best_weekly_player.season_average_points > 0:
-                            boom_pct_above_avg = round(
-                                (
-                                    (best_weekly_player.points - best_weekly_player.season_average_points)
-                                    / best_weekly_player.season_average_points
-                                )
-                                * 100,
-                                2,
-                            )
-                        elif best_weekly_player.season_average_points == 0:
-                            boom_pct_above_avg = "∞"
-                        else:
-                            boom_pct_above_avg = round(
-                                (
-                                    (best_weekly_player.season_average_points - best_weekly_player.points)
-                                    / best_weekly_player.season_average_points
-                                )
-                                * -100,
-                                2,
-                            )
-
-                        if worst_weekly_player.season_average_points > 0:
-                            bust_pct_above_avg = round(
-                                (
-                                    (worst_weekly_player.season_average_points - worst_weekly_player.points)
-                                    / worst_weekly_player.season_average_points
-                                )
-                                * 100,
-                                2,
-                            )
-                        elif worst_weekly_player.season_average_points == 0:
-                            bust_pct_above_avg = "∞"
-                        else:
-                            bust_pct_above_avg = round(
-                                (
-                                    (worst_weekly_player.season_average_points - worst_weekly_player.points)
-                                    / worst_weekly_player.season_average_points
-                                )
-                                * -100,
-                                2,
-                            )
-
+                        boom_pct_vs_avg = format_pct_vs_avg(
+                            best_weekly_player.points, best_weekly_player.season_average_points
+                        )
+                        bust_pct_vs_avg = format_pct_vs_avg(
+                            worst_weekly_player.points, worst_weekly_player.season_average_points
+                        )
                         data.append(
                             [
                                 (
                                     f"{round(best_weekly_player.points, 2)} "
-                                    f"({best_weekly_player.season_average_points} avg: +{boom_pct_above_avg}%)"
+                                    f"({best_weekly_player.season_average_points} avg: {boom_pct_vs_avg})"
                                 ),
                                 (
                                     f"{round(worst_weekly_player.points, 2)} "
-                                    f"({worst_weekly_player.season_average_points} avg: -{bust_pct_above_avg}%)"
+                                    f"({worst_weekly_player.season_average_points} avg: {bust_pct_vs_avg})"
                                 ),
                             ]
                         )
@@ -1558,27 +1849,10 @@ class PdfGenerator(object):
 
                     table = Table(data, colWidths=4.0 * inch)
                     table.setStyle(self.boom_bust_table_style)
-                    doc_elements.append(self.spacer_half_inch)
                     doc_elements.append(self.create_title("Boom... or Bust", 8.5, "section"))
                     doc_elements.append(self.spacer_tenth_inch)
                     doc_elements.append(KeepTogether(table))
-
-            if has_team_graphics_page:
-                doc_elements.append(self.add_page_break())
-
-            if has_team_tables_page:
-                title = self.create_title(
-                    "<i>" + team_tables_page_title + "</i>",
-                    element_type="section",
-                    anchor="<a name = page.html#" + str(self.toc.get_current_anchor()) + "></a>",
-                )
-
-                if has_team_graphics_page:
-                    self.toc.add_toc_entry(team_result.name, "teams", truncate_title=True, team_page=2)
-                else:
-                    self.toc.add_toc_entry(team_result.name, "teams", truncate_title=True)
-
-                doc_elements.append(title)
+                    doc_elements.append(self.spacer_quarter_inch)
 
             if (
                 self.settings.report_settings.league_bad_boy_rankings_bool
@@ -1598,14 +1872,22 @@ class PdfGenerator(object):
                     if offending_players_data:
                         doc_elements.append(self.create_title("Whodunnit?", 8.5, "section"))
                         doc_elements.append(self.spacer_tenth_inch)
+                        headers, offending_players_data, col_widths, headshot_styles = self.add_headshot_column(
+                            [["Starting Player", "Bad Boy Points", "Worst Offense"]],
+                            offending_players_data,
+                            [2.50 * inch, 2.50 * inch, 2.75 * inch],
+                            0,
+                            [player.headshot_url for player in offending_players],
+                        )
                         bad_boys_table = self.create_data_table(
                             "bad_boy",
-                            [["Starting Player", "Bad Boy Points", "Worst Offense"]],
+                            headers,
                             offending_players_data,
                             self.style_red_highlight,
                             self.style_tied_bad_boy,
-                            [2.50 * inch, 2.50 * inch, 2.75 * inch],
+                            col_widths,
                         )
+                        bad_boys_table.setStyle(TableStyle(headshot_styles))
                         doc_elements.append(KeepTogether(bad_boys_table))
                         doc_elements.append(self.spacer_tenth_inch)
 
@@ -1622,6 +1904,7 @@ class PdfGenerator(object):
                         reverse=True,
                     )
                     beefy_players_data = []
+                    beefy_players_shown = []
                     num_beefy_bois = 3
                     ndx = 0
                     count = 0
@@ -1631,16 +1914,25 @@ class PdfGenerator(object):
                             beefy_players_data.append(
                                 [player.full_name, f"{player.beef_tabbu:.3f}", player.beef_weight]
                             )
+                            beefy_players_shown.append(player)
                             count += 1
                         ndx += 1
+                    headers, beefy_players_data, col_widths, headshot_styles = self.add_headshot_column(
+                        [["Starting Player", "TABBU(s)", "Weight (lbs.)"]],
+                        beefy_players_data,
+                        [2.50 * inch, 2.50 * inch, 2.75 * inch],
+                        0,
+                        [player.headshot_url for player in beefy_players_shown],
+                    )
                     beefy_boi_table = self.create_data_table(
                         "beef",
-                        [["Starting Player", "TABBU(s)", "Weight (lbs.)"]],
+                        headers,
                         beefy_players_data,
                         self.style_red_highlight,
                         self.style_tied_bad_boy,
-                        [2.50 * inch, 2.50 * inch, 2.75 * inch],
+                        col_widths,
                     )
+                    beefy_boi_table.setStyle(TableStyle(headshot_styles))
                     doc_elements.append(KeepTogether(beefy_boi_table))
                     doc_elements.append(self.spacer_tenth_inch)
 
@@ -1669,20 +1961,160 @@ class PdfGenerator(object):
                     if violating_players_data:
                         doc_elements.append(self.create_title("Paid the Piper", 8.5, "section"))
                         doc_elements.append(self.spacer_tenth_inch)
+                        headers, violating_players_data, col_widths, headshot_styles = self.add_headshot_column(
+                            [["Starting Player", "Fines Total ($)", "Worst Violation", "Fine ($)"]],
+                            violating_players_data,
+                            [2.50 * inch, 1.25 * inch, 2.75 * inch, 1.25 * inch],
+                            0,
+                            [player.headshot_url for player in violating_players],
+                        )
                         high_rollers_table = self.create_data_table(
                             "high_roller",
-                            [["Starting Player", "Fines Total ($)", "Worst Violation", "Fine ($)"]],
+                            headers,
                             violating_players_data,
                             self.style_red_highlight,
                             self.style_tied_high_roller,
-                            [2.50 * inch, 1.25 * inch, 2.75 * inch, 1.25 * inch],
-                            sesqui_max_chars_col_ndxs=[2],  # increased allowed max chars of "Worst Violation" column
+                            col_widths,
+                            # increased allowed max chars of "Worst Violation" column (shifted by any headshot column)
+                            sesqui_max_chars_col_ndxs=[3 if headshot_styles else 2],
                         )
+                        high_rollers_table.setStyle(TableStyle(headshot_styles))
                         doc_elements.append(KeepTogether(high_rollers_table))
                         doc_elements.append(self.spacer_tenth_inch)
 
-            if has_team_tables_page:
+            if has_team_summary_page:
                 doc_elements.append(self.add_page_break())
+
+            if has_team_contributions_page:
+                add_team_page_title("contributions")
+                doc_elements.extend(
+                    self.create_season_player_contributions_elements(
+                        self.data_for_season_player_contributions.get(str(team_id))
+                    )
+                )
+                doc_elements.append(self.add_page_break())
+
+    @staticmethod
+    def _get_places(values: List[Any]) -> List[int]:
+        """Standard competition ranking places (1, 2, 2, 4) for values already sorted from best to worst."""
+        places = []
+        for ndx, value in enumerate(values):
+            places.append(places[-1] if ndx > 0 and value == values[ndx - 1] else ndx + 1)
+        return places
+
+    def get_most_traveled_players_data(self, most_traveled_players: List[Any]) -> List[List[Any]]:
+        if not most_traveled_players:
+            return [["-", "N/A", "-", "-", "-", "-", "No player has been started by more than one manager yet."]]
+
+        places = self._get_places([player.num_managers for player in most_traveled_players])
+        return [
+            [
+                place,
+                player.full_name,
+                player.position,
+                player.num_managers,
+                player.starts,
+                f"{player.starter_points:.2f}",
+                ", ".join(player.managers),
+            ]
+            for place, player in zip(places, most_traveled_players)
+        ]
+
+    def get_left_on_the_bench_data(self, left_on_the_bench_players: List[Any]) -> List[List[Any]]:
+        if not left_on_the_bench_players:
+            return [["-", "N/A", "-", "-", "-", "No bench points have been scored yet."]]
+
+        places = self._get_places([player.bench_points for player in left_on_the_bench_players])
+        return [
+            [
+                place,
+                player.full_name,
+                player.position,
+                f"{player.bench_points:.2f}",
+                player.times_benched,
+                f"{player.top_bencher_manager} ({player.top_bencher_points:.2f})",
+            ]
+            for place, player in zip(places, left_on_the_bench_players)
+        ]
+
+    def create_season_player_stats_pages(self, elements: List[Flowable]) -> None:
+        logger.debug("Creating season player stats pages.")
+
+        if self.settings.report_settings.league_most_traveled_players_bool:
+            for title, subtitle, key in [
+                (
+                    "Most Traveled Players",
+                    "Players started by the most different managers this season (excluding kickers and D/ST)",
+                    "players",
+                ),
+                (
+                    "Most Traveled Kickers and Defenses",
+                    "Kickers and D/ST started by the most different managers this season",
+                    "kickers_and_defenses",
+                ),
+            ]:
+                players = self.data_for_most_traveled_players.get(key, [])
+                headers, rows, col_widths, headshot_styles = self.add_headshot_column(
+                    self.most_traveled_players_headers,
+                    self.get_most_traveled_players_data(players),
+                    self.widths_most_traveled_players,
+                    1,
+                    [player.headshot_url for player in players] or [None],
+                )
+                table_style = TableStyle(deepcopy(self.season_player_stats_table_style_list) + headshot_styles)
+                elements.append(
+                    self.create_section(
+                        title,
+                        "season_player_stats",
+                        headers,
+                        rows,
+                        table_style,
+                        table_style,
+                        col_widths,
+                        subtitle_text=subtitle,
+                        metric_type="most_traveled_players",
+                    )
+                )
+                elements.append(self.spacer_quarter_inch)
+            elements.append(self.add_page_break())
+
+        if self.settings.report_settings.league_left_on_the_bench_bool:
+            for title, subtitle, key in [
+                (
+                    "Left on the Bench",
+                    "Players who scored the most points on benches across the league this season (excluding QBs)",
+                    "players",
+                ),
+                (
+                    "Quarterbacks Left on the Bench",
+                    "Quarterbacks who scored the most points on benches across the league this season",
+                    "quarterbacks",
+                ),
+            ]:
+                players = self.data_for_left_on_the_bench.get(key, [])
+                headers, rows, col_widths, headshot_styles = self.add_headshot_column(
+                    self.left_on_the_bench_headers,
+                    self.get_left_on_the_bench_data(players),
+                    self.widths_left_on_the_bench,
+                    1,
+                    [player.headshot_url for player in players] or [None],
+                )
+                table_style = TableStyle(deepcopy(self.season_player_stats_table_style_list) + headshot_styles)
+                elements.append(
+                    self.create_section(
+                        title,
+                        "season_player_stats",
+                        headers,
+                        rows,
+                        table_style,
+                        table_style,
+                        col_widths,
+                        subtitle_text=subtitle,
+                        metric_type="left_on_the_bench",
+                    )
+                )
+                elements.append(self.spacer_quarter_inch)
+            elements.append(self.add_page_break())
 
     def generate_pdf(self, filename_with_path: Path, line_chart_data_list: List[List[Any]]) -> Path:
         logger.debug("Generating report PDF.")
@@ -2175,6 +2607,9 @@ class PdfGenerator(object):
         ):
             elements.append(self.add_page_break())
 
+        # season-to-date player stats across the whole league
+        self.create_season_player_stats_pages(elements)
+
         if self.settings.report_settings.league_time_series_charts_bool:
             series_names = line_chart_data_list[0]
             points_data = line_chart_data_list[2]
@@ -2246,6 +2681,7 @@ class PdfGenerator(object):
             [
                 self.settings.report_settings.team_points_by_position_charts_bool,
                 self.settings.report_settings.team_boom_or_bust_bool,
+                self.settings.report_settings.team_season_player_contributions_bool,
                 self.settings.report_settings.team_bad_boy_stats_bool,
                 self.settings.report_settings.team_beef_stats_bool,
                 self.settings.report_settings.team_high_roller_stats_bool,
@@ -2279,6 +2715,7 @@ class PdfGenerator(object):
         return Path(doc.filename)
 
 
+# noinspection PyTypeChecker
 class TableOfContents(object):
     def __init__(self, settings: AppSettings, font, font_size):
         self.settings: AppSettings = settings
@@ -2329,10 +2766,15 @@ class TableOfContents(object):
                 "league_weekly_low_scorers_bool",
                 "league_weekly_highest_ce_bool",
             ],
+            "season_player_stats": [
+                "league_most_traveled_players_bool",
+                "league_left_on_the_bench_bool",
+            ],
             "charts": ["league_time_series_charts_bool"],
             "teams": [
                 "team_points_by_position_charts_bool",
                 "team_boom_or_bust_bool",
+                "team_season_player_contributions_bool",
                 "team_bad_boy_stats_bool",
                 "team_beef_stats_bool",
                 "team_high_roller_stats_bool",

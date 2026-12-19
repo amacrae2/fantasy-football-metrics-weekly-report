@@ -11,11 +11,13 @@ from ffmwr.calculate.coaching_efficiency import CoachingEfficiency
 from ffmwr.calculate.metrics import CalculateMetrics
 from ffmwr.calculate.points_by_position import PointsByPosition
 from ffmwr.calculate.season_averages import SeasonAverageCalculator
-from ffmwr.models.base.model import BaseLeague, BaseTeam
+from ffmwr.calculate.season_player_contributions import SeasonPlayerContributions
+from ffmwr.calculate.season_player_journeys import SeasonPlayerJourneys
 from ffmwr.dao.platforms.base.platform import BasePlatform
+from ffmwr.models.base.model import BaseLeague, BaseTeam
 from ffmwr.report.data import ReportData
 from ffmwr.report.pdf.generator import PdfGenerator
-from ffmwr.utilities.app import platform_data_factory, patch_http_connection_pool
+from ffmwr.utilities.app import patch_http_connection_pool, platform_data_factory
 from ffmwr.utilities.logger import get_logger
 from ffmwr.utilities.settings import AppSettings
 from ffmwr.utilities.utils import format_platform_display
@@ -338,6 +340,36 @@ class FantasyFootballReport(object):
                 report_data.data_for_season_avg_points_by_position
             )
         )
+
+        # calculate season-to-date points contributed by each player (only counting weeks they were started)
+        if self.settings.report_settings.team_season_player_contributions_bool:
+            report_data.data_for_season_player_contributions = SeasonPlayerContributions(
+                self.league, self.league.start_week, self.league.week_for_report
+            ).calculate()
+
+        # calculate league-wide season-to-date stats about how players moved through the league's lineups
+        if (
+            self.settings.report_settings.league_most_traveled_players_bool
+            or self.settings.report_settings.league_left_on_the_bench_bool
+        ):
+            season_player_journeys = SeasonPlayerJourneys(
+                self.league, self.league.start_week, self.league.week_for_report
+            )
+            # kickers and defenses change hands far more often than other positions, and quarterbacks sit on benches
+            # far more often, so each gets its own list
+            kicker_and_defense_positions = ["K", "D/ST"]
+            report_data.data_for_most_traveled_players = {
+                "players": season_player_journeys.get_most_traveled_players(
+                    exclude_positions=kicker_and_defense_positions
+                ),
+                "kickers_and_defenses": season_player_journeys.get_most_traveled_players(
+                    include_positions=kicker_and_defense_positions
+                ),
+            }
+            report_data.data_for_left_on_the_bench = {
+                "players": season_player_journeys.get_left_on_bench_players(exclude_positions=["QB"]),
+                "quarterbacks": season_player_journeys.get_left_on_bench_players(include_positions=["QB"]),
+            }
 
         filename = (
             self.league.name.replace(" ", "-")
