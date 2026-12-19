@@ -102,6 +102,8 @@ class ReportData(object):
         self.data_for_season_weekly_low_scorers = None
         self.data_for_season_weekly_highest_ce = None
         self.data_for_season_player_contributions = None
+        self.data_for_most_traveled_players = None
+        self.data_for_left_on_the_bench = None
 
         # current standings data
         self.data_for_current_standings = metrics_calculator.get_standings_data(league)
