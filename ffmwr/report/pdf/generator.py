@@ -9,7 +9,7 @@ import urllib.request
 from copy import deepcopy
 from pathlib import Path
 from random import choice
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union
 from urllib.error import URLError
 
 from PIL import Image, ImageFile
@@ -109,6 +109,86 @@ def get_player_image(
     scaled_img = ReportLabImage(local_img_path, width=width, height=(width * aspect))
 
     return scaled_img
+
+
+# headshot urls that could not be retrieved during this run, so each one is only tried once
+_failed_player_thumbnail_urls: Set[str] = set()
+
+
+def get_player_thumbnail(
+    url: Optional[str],
+    data_dir: Path,
+    image_quality: int,
+    max_width: float,
+    max_height: float,
+    player_name: str = None,
+    offline: bool = False,
+) -> Union[ReportLabImage, str]:
+    """Get a small player headshot to show next to a player's name in a table. Thumbnails are cached for the whole
+    season (headshots rarely change), so each player's image is downloaded at most once per season. If a headshot is
+    not available, the "photo not available" placeholder is used, and if a player has no headshot url, an empty cell
+    is returned. Unlike get_player_image, a missing headshot never stops the report, even when running offline."""
+    if not url:
+        return ""
+
+    thumbnails_dir = Path(data_dir) / "player_headshots"
+    thumbnails_dir.mkdir(parents=True, exist_ok=True)
+
+    # thumbnails are stored at 300 dpi of their largest display size so they stay sharp in print
+    thumbnail_size_px = int(max(max_width, max_height) / inch * 300)
+
+    img_name = url.split("/")[-1]
+    thumbnail_path = thumbnails_dir / f"{img_name.split('.')[0]}_thumb.jpg"
+
+    if not thumbnail_path.exists():
+        source_path = thumbnails_dir / img_name
+        try:
+            if not source_path.exists():
+                if offline or url in _failed_player_thumbnail_urls:
+                    raise FileNotFoundError(f"No saved headshot at {source_path}.")
+                logger.debug(f'Retrieving player headshot thumbnail for "{player_name}"')
+                urllib.request.urlretrieve(url, source_path)
+
+            _save_thumbnail(source_path, thumbnail_path, thumbnail_size_px, image_quality)
+            # the full-size download is only needed to create the thumbnail
+            source_path.unlink(missing_ok=True)
+        except Exception as e:
+            if url not in _failed_player_thumbnail_urls:
+                logger.warning(
+                    f"Unable to get player headshot thumbnail{f' for {player_name}' if player_name else ''} "
+                    f"from {url}: {e}"
+                )
+            _failed_player_thumbnail_urls.add(url)
+            thumbnail_path = thumbnails_dir / "photo-not-available_thumb.jpg"
+            if not thumbnail_path.exists():
+                _save_thumbnail(
+                    Path("resources") / "images" / "photo-not-available.png",
+                    thumbnail_path,
+                    thumbnail_size_px,
+                    image_quality,
+                )
+
+    img_width, img_height = ImageReader(thumbnail_path).getSize()
+    scale = min(max_width / img_width, max_height / img_height)
+
+    return ReportLabImage(thumbnail_path, width=img_width * scale, height=img_height * scale)
+
+
+def _save_thumbnail(source_path: Path, thumbnail_path: Path, size_px: int, image_quality: int) -> None:
+    img = Image.open(source_path)
+    if img.mode != "RGBA":
+        img = img.convert("RGBA")
+    # flatten any transparency onto a white background
+    background = Image.new("RGB", img.size, "WHITE")
+    background.paste(img, (0, 0), img)
+    # crop to a square so the player's face fills the small thumbnail: centered horizontally for wide headshots (e.g.
+    # ESPN), and from the top for tall ones (e.g. Yahoo)
+    width, height = background.size
+    side = min(width, height)
+    left = (width - side) // 2
+    background = background.crop((left, 0, left + side, side))
+    background.thumbnail((size_px, size_px))
+    background.save(thumbnail_path, quality=image_quality, optimize=True)
 
 
 def format_pct_vs_avg(points: float, average_points: float) -> str:
@@ -506,7 +586,12 @@ class PdfGenerator(object):
 
         # separate copy of the general table style for the season player stats tables, since some report sections add
         # font size reductions to self.style, which would leave these tables' wrapped (Paragraph) cells out of step
-        self.style_season_player_stats = TableStyle(deepcopy(table_style_list))
+        self.season_player_stats_table_style_list = deepcopy(table_style_list)
+
+        # small player headshots shown next to player names in tables
+        self.headshot_col_width = 0.32 * inch
+        self.headshot_thumbnail_max_width = 0.20 * inch
+        self.headshot_thumbnail_max_height = 0.20 * inch
 
         # table style for left aligned final column
         style_left_alight_right_col_list = deepcopy(table_style_list)
@@ -843,7 +928,7 @@ class PdfGenerator(object):
     ) -> KeepTogether:
         logger.debug(
             f'Creating report section: "{title_text if title_text else metric_type}" with '
-            f"data:\n{json.dumps(data, indent=2)}\n"
+            f"data:\n{json.dumps(data, indent=2, default=str)}\n"
         )
 
         if not sesqui_max_chars_col_ndxs:
@@ -1345,6 +1430,71 @@ class PdfGenerator(object):
 
         return image
 
+    def get_player_thumbnail_cell(self, headshot_url: Optional[str], player_name: str = None) -> Any:
+        return get_player_thumbnail(
+            headshot_url,
+            self.data_dir,
+            self.settings.report_settings.image_quality,
+            self.headshot_thumbnail_max_width,
+            self.headshot_thumbnail_max_height,
+            player_name,
+            self.report_data.league.offline,
+        )
+
+    def add_headshot_column(
+        self,
+        header_rows: List[List[Any]],
+        data_rows: List[List[Any]],
+        col_widths: List[float],
+        player_col_ndx: int,
+        headshot_urls: List[Optional[str]],
+        header_row_offset: int = 0,
+    ) -> Tuple[List[List[Any]], List[List[Any]], List[float], List[Tuple[Any, ...]]]:
+        """Add a column of small player headshots just before the player name column of a table. The headshot column
+        takes its width from the player name column, and the player name header spans both columns. Returns the new
+        header rows, data rows, column widths, and the table style commands for the headshot column. Does nothing when
+        player headshots in tables are turned off. Use header_row_offset when the table has rows (e.g. a title row)
+        above the header rows."""
+        if not self.settings.report_settings.player_headshots_in_tables_bool:
+            return header_rows, data_rows, col_widths, []
+
+        new_header_rows = []
+        for header_row in header_rows:
+            new_header_rows.append(header_row[: player_col_ndx + 1] + [""] + header_row[player_col_ndx + 1 :])
+
+        new_data_rows = []
+        for row, headshot_url in zip(data_rows, headshot_urls):
+            player_name = row[player_col_ndx] if isinstance(row[player_col_ndx], str) else None
+            new_data_rows.append(
+                row[:player_col_ndx]
+                + [self.get_player_thumbnail_cell(headshot_url, player_name)]
+                + row[player_col_ndx:]
+            )
+
+        new_col_widths = (
+            col_widths[:player_col_ndx]
+            + [self.headshot_col_width, col_widths[player_col_ndx] - self.headshot_col_width]
+            + col_widths[player_col_ndx + 1 :]
+        )
+
+        headshot_styles = [
+            ("SPAN", (player_col_ndx, row_ndx + header_row_offset), (player_col_ndx + 1, row_ndx + header_row_offset))
+            for row_ndx in range(len(header_rows))
+        ]
+        # keep rows with headshots about as tall as text-only rows, with the text centered next to the headshot
+        first_data_row_ndx = len(header_rows) + header_row_offset
+        headshot_styles.extend(
+            [
+                ("TOPPADDING", (0, first_data_row_ndx), (-1, -1), 1),
+                ("BOTTOMPADDING", (0, first_data_row_ndx), (-1, -1), 1),
+                ("VALIGN", (0, first_data_row_ndx), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (player_col_ndx, first_data_row_ndx), (player_col_ndx, -1), 0),
+                ("RIGHTPADDING", (player_col_ndx, first_data_row_ndx), (player_col_ndx, -1), 0),
+            ]
+        )
+
+        return new_header_rows, new_data_rows, new_col_widths, headshot_styles
+
     def create_season_player_contributions_elements(
         self, team_position_contributions: List[PositionSeasonContribution]
     ) -> List[Flowable]:
@@ -1377,23 +1527,31 @@ class PdfGenerator(object):
         position_tables = []
         for position in team_position_contributions:
             pct_of_team = (position.total_points / team_total * 100) if team_total else 0.0
-            table_data = [
-                [f"{position.position}: {position.total_points:.2f} pts ({pct_of_team:.1f}%)", "", "", ""],
-                ["Rank", "Player", "Starts", "Points"],
+            player_rows = [
+                [
+                    rank,
+                    truncate_cell_for_display(
+                        player.full_name or "N/A", max_chars=self.settings.report_settings.max_data_chars
+                    ),
+                    player.weeks_started,
+                    f"{player.points:.2f}",
+                ]
+                for rank, player in enumerate(position.players, start=1)
             ]
-            for rank, player in enumerate(position.players, start=1):
-                table_data.append(
-                    [
-                        rank,
-                        truncate_cell_for_display(
-                            player.full_name or "N/A", max_chars=self.settings.report_settings.max_data_chars
-                        ),
-                        player.weeks_started,
-                        f"{player.points:.2f}",
-                    ]
-                )
+            header_rows, player_rows, table_col_widths, headshot_styles = self.add_headshot_column(
+                [["Rank", "Player", "Starts", "Points"]],
+                player_rows,
+                col_widths,
+                1,
+                [player.headshot_url for player in position.players],
+                header_row_offset=1,
+            )
+            player_name_col_ndx = 2 if headshot_styles else 1
+            title_text = f"{position.position}: {position.total_points:.2f} pts ({pct_of_team:.1f}%)"
+            title_row = [title_text] + [""] * (len(table_col_widths) - 1)
+            table_data = [title_row] + header_rows + player_rows
 
-            position_table = Table(table_data, colWidths=col_widths, repeatRows=2)
+            position_table = Table(table_data, colWidths=table_col_widths, repeatRows=2)
             position_table.setStyle(
                 TableStyle(
                     [
@@ -1404,7 +1562,7 @@ class PdfGenerator(object):
                         ("FONTSIZE", (0, 0), (-1, 0), self.font_size - 1),
                         ("TOPPADDING", (0, 0), (-1, -1), 1),
                         ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                        ("ALIGN", (1, 2), (1, -1), "LEFT"),
+                        ("ALIGN", (player_name_col_ndx, 2), (player_name_col_ndx, -1), "LEFT"),
                         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                         ("ROWBACKGROUNDS", (0, 2), (-1, -1), [colors.white, colors.whitesmoke]),
                         ("BACKGROUND", (0, 0), (-1, 0), colors.darkgrey),
@@ -1415,6 +1573,7 @@ class PdfGenerator(object):
                         ("BOX", (0, 0), (-1, -1), 0.5, colors.black),
                         ("LINEBELOW", (0, 1), (-1, 1), 1.0, colors.black),
                     ]
+                    + headshot_styles
                 )
             )
             position_tables.append(position_table)
@@ -1713,14 +1872,22 @@ class PdfGenerator(object):
                     if offending_players_data:
                         doc_elements.append(self.create_title("Whodunnit?", 8.5, "section"))
                         doc_elements.append(self.spacer_tenth_inch)
+                        headers, offending_players_data, col_widths, headshot_styles = self.add_headshot_column(
+                            [["Starting Player", "Bad Boy Points", "Worst Offense"]],
+                            offending_players_data,
+                            [2.50 * inch, 2.50 * inch, 2.75 * inch],
+                            0,
+                            [player.headshot_url for player in offending_players],
+                        )
                         bad_boys_table = self.create_data_table(
                             "bad_boy",
-                            [["Starting Player", "Bad Boy Points", "Worst Offense"]],
+                            headers,
                             offending_players_data,
                             self.style_red_highlight,
                             self.style_tied_bad_boy,
-                            [2.50 * inch, 2.50 * inch, 2.75 * inch],
+                            col_widths,
                         )
+                        bad_boys_table.setStyle(TableStyle(headshot_styles))
                         doc_elements.append(KeepTogether(bad_boys_table))
                         doc_elements.append(self.spacer_tenth_inch)
 
@@ -1737,6 +1904,7 @@ class PdfGenerator(object):
                         reverse=True,
                     )
                     beefy_players_data = []
+                    beefy_players_shown = []
                     num_beefy_bois = 3
                     ndx = 0
                     count = 0
@@ -1746,16 +1914,25 @@ class PdfGenerator(object):
                             beefy_players_data.append(
                                 [player.full_name, f"{player.beef_tabbu:.3f}", player.beef_weight]
                             )
+                            beefy_players_shown.append(player)
                             count += 1
                         ndx += 1
+                    headers, beefy_players_data, col_widths, headshot_styles = self.add_headshot_column(
+                        [["Starting Player", "TABBU(s)", "Weight (lbs.)"]],
+                        beefy_players_data,
+                        [2.50 * inch, 2.50 * inch, 2.75 * inch],
+                        0,
+                        [player.headshot_url for player in beefy_players_shown],
+                    )
                     beefy_boi_table = self.create_data_table(
                         "beef",
-                        [["Starting Player", "TABBU(s)", "Weight (lbs.)"]],
+                        headers,
                         beefy_players_data,
                         self.style_red_highlight,
                         self.style_tied_bad_boy,
-                        [2.50 * inch, 2.50 * inch, 2.75 * inch],
+                        col_widths,
                     )
+                    beefy_boi_table.setStyle(TableStyle(headshot_styles))
                     doc_elements.append(KeepTogether(beefy_boi_table))
                     doc_elements.append(self.spacer_tenth_inch)
 
@@ -1784,15 +1961,24 @@ class PdfGenerator(object):
                     if violating_players_data:
                         doc_elements.append(self.create_title("Paid the Piper", 8.5, "section"))
                         doc_elements.append(self.spacer_tenth_inch)
+                        headers, violating_players_data, col_widths, headshot_styles = self.add_headshot_column(
+                            [["Starting Player", "Fines Total ($)", "Worst Violation", "Fine ($)"]],
+                            violating_players_data,
+                            [2.50 * inch, 1.25 * inch, 2.75 * inch, 1.25 * inch],
+                            0,
+                            [player.headshot_url for player in violating_players],
+                        )
                         high_rollers_table = self.create_data_table(
                             "high_roller",
-                            [["Starting Player", "Fines Total ($)", "Worst Violation", "Fine ($)"]],
+                            headers,
                             violating_players_data,
                             self.style_red_highlight,
                             self.style_tied_high_roller,
-                            [2.50 * inch, 1.25 * inch, 2.75 * inch, 1.25 * inch],
-                            sesqui_max_chars_col_ndxs=[2],  # increased allowed max chars of "Worst Violation" column
+                            col_widths,
+                            # increased allowed max chars of "Worst Violation" column (shifted by any headshot column)
+                            sesqui_max_chars_col_ndxs=[3 if headshot_styles else 2],
                         )
+                        high_rollers_table.setStyle(TableStyle(headshot_styles))
                         doc_elements.append(KeepTogether(high_rollers_table))
                         doc_elements.append(self.spacer_tenth_inch)
 
@@ -1867,15 +2053,24 @@ class PdfGenerator(object):
                     "kickers_and_defenses",
                 ),
             ]:
+                players = self.data_for_most_traveled_players.get(key, [])
+                headers, rows, col_widths, headshot_styles = self.add_headshot_column(
+                    self.most_traveled_players_headers,
+                    self.get_most_traveled_players_data(players),
+                    self.widths_most_traveled_players,
+                    1,
+                    [player.headshot_url for player in players] or [None],
+                )
+                table_style = TableStyle(deepcopy(self.season_player_stats_table_style_list) + headshot_styles)
                 elements.append(
                     self.create_section(
                         title,
                         "season_player_stats",
-                        self.most_traveled_players_headers,
-                        self.get_most_traveled_players_data(self.data_for_most_traveled_players.get(key, [])),
-                        self.style_season_player_stats,
-                        self.style_season_player_stats,
-                        self.widths_most_traveled_players,
+                        headers,
+                        rows,
+                        table_style,
+                        table_style,
+                        col_widths,
                         subtitle_text=subtitle,
                         metric_type="most_traveled_players",
                     )
@@ -1896,15 +2091,24 @@ class PdfGenerator(object):
                     "quarterbacks",
                 ),
             ]:
+                players = self.data_for_left_on_the_bench.get(key, [])
+                headers, rows, col_widths, headshot_styles = self.add_headshot_column(
+                    self.left_on_the_bench_headers,
+                    self.get_left_on_the_bench_data(players),
+                    self.widths_left_on_the_bench,
+                    1,
+                    [player.headshot_url for player in players] or [None],
+                )
+                table_style = TableStyle(deepcopy(self.season_player_stats_table_style_list) + headshot_styles)
                 elements.append(
                     self.create_section(
                         title,
                         "season_player_stats",
-                        self.left_on_the_bench_headers,
-                        self.get_left_on_the_bench_data(self.data_for_left_on_the_bench.get(key, [])),
-                        self.style_season_player_stats,
-                        self.style_season_player_stats,
-                        self.widths_left_on_the_bench,
+                        headers,
+                        rows,
+                        table_style,
+                        table_style,
+                        col_widths,
                         subtitle_text=subtitle,
                         metric_type="left_on_the_bench",
                     )

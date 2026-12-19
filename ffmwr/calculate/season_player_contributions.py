@@ -15,6 +15,7 @@ class PlayerSeasonContribution:
     position: str
     weeks_started: int = 0
     points: float = 0.0
+    headshot_url: Optional[str] = None
 
 
 @dataclass
@@ -81,6 +82,7 @@ class SeasonPlayerContributions(object):
                             full_name=player.full_name,
                             nfl_team_abbr=player.nfl_team_abbr,
                             position=player.primary_position or player.display_position or "N/A",
+                            headshot_url=player.headshot_url,
                         )
                         team_contributions[player_key] = contribution
                     else:
@@ -88,6 +90,7 @@ class SeasonPlayerContributions(object):
                         contribution.full_name = player.full_name or contribution.full_name
                         contribution.nfl_team_abbr = player.nfl_team_abbr or contribution.nfl_team_abbr
                         contribution.position = player.primary_position or contribution.position
+                        contribution.headshot_url = player.headshot_url or contribution.headshot_url
 
                     contribution.weeks_started += 1
                     contribution.points += float(player.points or 0)
