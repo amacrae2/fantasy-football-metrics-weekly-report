@@ -916,7 +916,8 @@ class PdfGenerator(object):
         playoff_results_style.add("TEXTCOLOR", (0, 1), (-1, 1), colors.black)
         playoff_results_style.add("FONT", (0, 1), (-1, -1), self.font)
         playoff_results_style.add("FONT", (0, 1), (0, -1), self.font_bold)
-        playoff_results_style.add("FONTSIZE", (0, 0), (-1, -1), self.font_size - 2)
+        # team names are long, so use the smaller font of the standings tables
+        playoff_results_style.add("FONTSIZE", (0, 0), (-1, -1), self.font_size - 4)
         playoff_results_style.add("VALIGN", (0, 0), (-1, -1), "MIDDLE")
 
         playoff_results_rows = []
@@ -952,14 +953,14 @@ class PdfGenerator(object):
             playoff_results_style,
             playoff_results_style,
             [
-                1.35 * inch,  # Round
-                1.55 * inch,  # Team
-                1.10 * inch,  # Manager
-                0.65 * inch,  # Points
-                1.55 * inch,  # Opponent
-                1.10 * inch,  # Manager
-                0.65 * inch,  # Points
-            ],  # 7.95 inches
+                1.15 * inch,  # Round
+                1.80 * inch,  # Team
+                0.95 * inch,  # Manager
+                0.60 * inch,  # Points
+                1.80 * inch,  # Opponent
+                0.95 * inch,  # Manager
+                0.60 * inch,  # Points
+            ],  # 7.85 inches
             subtitle_text=f"Week {self.week_for_report} playoff and consolation games.",
             footer_text=f"League Champion: {champion[0]} ({champion[1]})" if champion else None,
             metric_type="playoff_results",

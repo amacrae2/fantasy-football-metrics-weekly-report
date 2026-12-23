@@ -172,3 +172,18 @@ def test_z_scores_skip_teams_without_a_game():
     # only the teams with a game in the current week get a z-score
     assert set(z_scores) == {"1", "2"}
     assert all(z_score is not None for z_score in z_scores.values())
+
+
+def test_luck_is_zero_for_a_team_with_a_bye():
+    league = _league(week_for_report=3)
+    bye_team = _team("5", 130.0)
+    league.teams_by_week["3"]["5"] = bye_team
+    league.matchups_by_week["3"].append(_matchup(3, [bye_team], "WINNERS_BRACKET"))
+
+    luck = CalculateMetrics.calculate_luck(3, league, league.get_custom_weekly_matchups(3))
+
+    # the highest score of the week, but a bye is neither a lucky nor an unlucky result
+    assert luck["5"]["luck"] == 0
+    assert luck["5"]["luck_record"].get_record_str() == "4-0"
+    # team 4 beat team 3 with the second lowest score of the week, so it was lucky
+    assert luck["4"]["luck"] == 75.0

@@ -918,8 +918,9 @@ class CalculateMetrics(object):
             # number of teams excluding current team
             num_teams = float(len(teams)) - 1
 
-            if luck_record.get_wins() != 0 and luck_record.get_losses() != 0:
-                matchup_result = matchups[str(team_1.team_id)]
+            matchup_result = matchups.get(str(team_1.team_id))
+            # a team with a bye has no game to be lucky or unlucky in
+            if luck_record.get_wins() != 0 and luck_record.get_losses() != 0 and matchup_result != "B":
                 if matchup_result == "W" or matchup_result == "T":
                     luck = (luck_record.get_losses() + luck_record.get_ties()) / num_teams
                 else:
