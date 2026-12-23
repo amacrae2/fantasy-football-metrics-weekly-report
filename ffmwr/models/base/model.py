@@ -92,6 +92,14 @@ class BaseLeague(FFMWRPythonObjectJson):
     # def get_player_data_by_week(self, player_id: str, week: int = None) -> Any:
     #     return getattr(self.player_data_by_week_function(player_id, week), self.player_data_by_week_key)
 
+    def is_postseason_week(self, week: int | str) -> bool:
+        """Weeks after the regular season are playoff (and consolation) weeks."""
+        return 0 < int(self.num_regular_season_weeks) < int(week)
+
+    @property
+    def is_postseason_report(self) -> bool:
+        return self.is_postseason_week(self.week_for_report)
+
     def get_custom_weekly_matchups(self, week_for_report: int) -> List[Dict[str, Dict[str, Any]]]:
         """
         get weekly matchup data
@@ -131,12 +139,12 @@ class BaseLeague(FFMWRPythonObjectJson):
         matchup_list = []
         matchup: BaseMatchup
         for matchup in self.matchups_by_week.get(str(week_for_report)):
-            is_bye = False
+            is_bye = len(matchup.teams) == 1
             is_tied = False
-            if matchup.complete:
-                if len(matchup.teams) == 1:
-                    is_bye = True
-                elif matchup.teams[0].points == matchup.teams[1].points:
+            if is_bye:
+                winning_team = ""
+            elif matchup.complete:
+                if matchup.teams[0].points == matchup.teams[1].points:
                     is_tied = matchup.tied
                 else:
                     is_tied = False
@@ -227,6 +235,8 @@ class BaseMatchup(FFMWRPythonObjectJson):
         self.complete: bool = False
         self.tied: bool = False
         self.division_matchup: bool = False
+        # platform playoff bracket name for postseason matchups (e.g. "WINNERS_BRACKET"), None in the regular season
+        self.playoff_tier: Optional[str] = None
         self.teams: List[BaseTeam] = []
         self.winner: BaseTeam = BaseTeam()
         self.loser: BaseTeam = BaseTeam()

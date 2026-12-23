@@ -23,6 +23,14 @@ playoff_probabilities = (
     "of special playoff eligibility for leagues with divisions or other custom playoff settings."
 )
 
+playoff_results = (
+    "Shown instead of the playoff probabilities once the regular season is over. Lists every playoff and consolation "
+    "game for the chosen week, from the championship bracket down, with the winner of each finished game in bold. "
+    "Teams with a bye are listed against \"BYE\". The league standings and median standings stay at their final "
+    "regular season records, since playoff games do not count toward them, while the weekly rankings, awards and "
+    "season player stats include playoff weeks."
+)
+
 team_power_rankings = (
     "The power rankings are calculated by taking a weekly average of each team's score, coaching efficiency, and luck."
 )

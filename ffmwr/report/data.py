@@ -55,8 +55,11 @@ class ReportData(object):
         for team_id, team in self.teams_results.items():
             records[team_id] = team.record
 
+        # standings only cover the regular season, and during the playoffs some teams may not have a game, so
+        # postseason weeks list the teams from the last week of the regular season
+        standings_week = league.num_regular_season_weeks if league.is_postseason_week(week_counter) else week_counter
         league.standings = sorted(
-            league.teams_by_week.get(str(week_counter)).values(),
+            league.teams_by_week.get(str(standings_week)).values(),
             key=lambda x: (
                 league.records_by_week[str(week_counter)][x.team_id].rank,
                 -league.records_by_week[str(week_counter)][x.team_id].get_points_for(),
@@ -118,13 +121,18 @@ class ReportData(object):
         # current median standings data
         self.data_for_current_median_standings = metrics_calculator.get_median_standings_data(league)
 
-        if league.num_playoff_slots > 0:
+        if league.num_playoff_slots > 0 and not league.is_postseason_week(week_for_report):
             # playoff probabilities data
             self.data_for_playoff_probs = metrics.get("playoff_probs").calculate(
                 week_counter, week_for_report, league.standings, remaining_matchups
             )
         else:
             self.data_for_playoff_probs = None
+
+        # playoff and consolation games for a postseason report
+        self.data_for_playoff_results = None
+        if week_counter == week_for_report and league.is_postseason_week(week_for_report):
+            self.data_for_playoff_results = metrics_calculator.get_playoff_results_data(league, week_for_report)
 
         if self.data_for_playoff_probs:
             self.data_for_playoff_probs = metrics_calculator.get_playoff_probs_data(

@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from ffmwr.models.base.model import BaseLeague, BasePlayer, BaseRecord, BaseTeam
+from ffmwr.models.base.model import BaseLeague, BaseMatchup, BasePlayer, BaseRecord, BaseTeam
 from ffmwr.utilities.logger import get_logger
 
 logger = get_logger(__name__, propagate=False)
@@ -60,6 +60,68 @@ class CalculateMetrics(object):
             current_standings_data.append(team_current_standings_data)
 
         return current_standings_data
+
+    @staticmethod
+    def get_playoff_round_name(playoff_tier: Optional[str], num_teams_in_tier: int) -> str:
+        """Names a postseason round from the platform's playoff bracket and how many teams are still in it."""
+        if playoff_tier == "WINNERS_BRACKET":
+            if num_teams_in_tier <= 2:
+                return "Championship"
+            elif num_teams_in_tier <= 4:
+                return "Semifinals"
+            elif num_teams_in_tier <= 8:
+                return "Quarterfinals"
+            else:
+                return f"Round of {num_teams_in_tier}"
+        elif playoff_tier == "WINNERS_CONSOLATION_LADDER":
+            return "Playoff Consolation"
+        elif playoff_tier == "LOSERS_CONSOLATION_LADDER":
+            return "Consolation Ladder"
+        elif playoff_tier:
+            return playoff_tier.replace("_", " ").title()
+        else:
+            return "Postseason"
+
+    def get_playoff_results_data(self, league: BaseLeague, week: int) -> List[List[Any]]:
+        """Rows of [round, team, manager, points, opponent, opponent manager, opponent points, winning side], where the
+        winning side is "team", "opponent" or None (bye, tie or undecided), ordered from the championship bracket down.
+        """
+        logger.debug(f'Creating playoff results data for week "{week}".')
+
+        tier_order = ["WINNERS_BRACKET", "WINNERS_CONSOLATION_LADDER", "LOSERS_CONSOLATION_LADDER"]
+        matchups: List[BaseMatchup] = sorted(
+            league.matchups_by_week.get(str(week), []),
+            key=lambda m: tier_order.index(m.playoff_tier) if m.playoff_tier in tier_order else len(tier_order),
+        )
+
+        teams_by_tier = defaultdict(int)
+        for matchup in matchups:
+            teams_by_tier[matchup.playoff_tier] += len(matchup.teams)
+
+        playoff_results_data = []
+        for matchup in matchups:
+            # list the bye team, or the home team, first
+            team = matchup.teams[0]
+            opponent = matchup.teams[1] if len(matchup.teams) > 1 else None
+
+            winning_side = None
+            if matchup.complete and opponent and matchup.winner and not matchup.tied:
+                winning_side = "team" if matchup.winner.team_id == team.team_id else "opponent"
+
+            playoff_results_data.append(
+                [
+                    self.get_playoff_round_name(matchup.playoff_tier, teams_by_tier[matchup.playoff_tier]),
+                    team.name,
+                    team.manager_str,
+                    f"{team.points:.2f}",
+                    opponent.name if opponent else "BYE",
+                    opponent.manager_str if opponent else "",
+                    f"{opponent.points:.2f}" if opponent else "",
+                    winning_side,
+                ]
+            )
+
+        return playoff_results_data
 
     @staticmethod
     def get_division_standings_data(league: BaseLeague) -> List[List[List[Any]]]:
@@ -776,9 +838,10 @@ class CalculateMetrics(object):
                     division_streak_len=previous_week_record.get_division_streak_length(),
                 )
 
-            # league.matchups_by_week[str(week)]
+            # playoff and consolation games do not count toward the regular season standings
+            weekly_matchups = [] if league.is_postseason_week(week) else custom_weekly_matchups
 
-            for matchup in custom_weekly_matchups:
+            for matchup in weekly_matchups:
                 for team_id, matchup_result in matchup.items():
                     if str(team_id) == str(team.team_id):
                         outcome = matchup_result["result"]
@@ -799,8 +862,8 @@ class CalculateMetrics(object):
                         if matchup_result["division"]:
                             record.add_division_points_for(matchup_result["points_for"])
                             record.add_division_points_against(matchup_result["points_against"])
-                        records[team.team_id] = record
 
+            records[team.team_id] = record
             team.record = record
 
         ordered_records = OrderedDict()
@@ -940,12 +1003,13 @@ class CalculateMetrics(object):
         # can only determine z_score
         can_calculate = len(weekly_teams_results) > 2
 
-        # iterates through team ids of first week since team ids remain unchanged
-        for team_id in weekly_teams_results[0].keys():
+        # iterates through the team ids of the current week, since teams without a game in a playoff week are not in
+        # that week's results, and only uses the weeks each team played
+        for team_id in weekly_teams_results[-1].keys():
             z_score = None
 
             if can_calculate:
-                scores = [week[team_id].points for week in weekly_teams_results]
+                scores = [week[team_id].points for week in weekly_teams_results if team_id in week]
 
                 scores_excluding_current = scores[:-1]
                 current_score = scores[-1]

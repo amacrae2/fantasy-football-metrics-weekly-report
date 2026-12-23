@@ -288,9 +288,22 @@ class ESPNPlatform(BasePlatform):
         matchups_by_week = {}
         matchups_json_by_week = {}
         median_score_by_week = {}
-        for week_for_matchups in range(self.start_week, int(espn_league.settings.reg_season_count) + 1):
+        # get every regular season week (remaining weeks are used for playoff probabilities) and, for a postseason
+        # report, every playoff week through the week of the report (future playoff matchups are not set yet)
+        final_scoring_period = int(espn_league.league_json["status"].get("finalScoringPeriod") or 0)
+        if final_scoring_period and self.league.week_for_report > final_scoring_period:
+            raise ValueError(
+                f"Week {self.league.week_for_report} is after the last week of this ESPN league's season "
+                f"(week {final_scoring_period}). Run the report for week {final_scoring_period} or earlier."
+            )
+        last_week_for_matchups = max(self.league.num_regular_season_weeks, self.league.week_for_report)
+        for week_for_matchups in range(self.start_week, last_week_for_matchups + 1):
             matchups_by_week[str(week_for_matchups)] = espn_league.box_scores(week_for_matchups)
             matchups_json_by_week[str(week_for_matchups)] = espn_league.box_data_json
+
+            if self.league.is_postseason_week(week_for_matchups):
+                # the league median only covers the regular season
+                continue
 
             if int(week_for_matchups) <= self.league.week_for_report:
                 scores = []
@@ -314,14 +327,33 @@ class ESPNPlatform(BasePlatform):
             self.league.teams_by_week[str(week)] = {}
             self.league.matchups_by_week[str(week)] = []
             matchup: BoxScore
-            for matchup in matchups:
+            for matchup_ndx, matchup in enumerate(matchups):
                 base_matchup = BaseMatchup()
 
                 base_matchup.week = int(week)
-                base_matchup.complete = int(week) < self.league.week
-                base_matchup.tied = matchup.home_score == matchup.away_score
+                # ESPN marks a decided matchup with its winner, which also covers the final week of a finished season
+                matchup_winner = matchups_json_by_week[str(week)][matchup_ndx].get("winner", "UNDECIDED")
+                base_matchup.complete = int(week) < self.league.week or matchup_winner != "UNDECIDED"
+                base_matchup.playoff_tier = matchup.matchup_type if matchup.is_playoff else None
 
-                matchup_teams = {"home": matchup.home_team, "away": matchup.away_team}
+                # a playoff matchup can last more than one week, in which case the box score total covers every week
+                # of the matchup so far, so use the points scored in this week for the team's weekly score
+                matchup_json_by_team_id = {
+                    matchup_json[key]["teamId"]: matchup_json[key]
+                    for matchup_json in matchups_json_by_week[str(week)]
+                    for key in ["home", "away"]
+                    if key in matchup_json
+                }
+
+                def get_weekly_points(team_id: int, matchup_points: float) -> float:
+                    points_by_week = matchup_json_by_team_id.get(team_id, {}).get("pointsByScoringPeriod") or {}
+                    return float(points_by_week.get(str(week), matchup_points))
+
+                # a team with a playoff bye has no away team
+                matchup_teams = {
+                    key: team for key, team in {"home": matchup.home_team, "away": matchup.away_team}.items() if team
+                }
+                base_matchup.tied = len(matchup_teams) == 2 and matchup.home_score == matchup.away_score
                 for key, matchup_team in matchup_teams.items():
                     team_json = espn_league.teams_json[str(matchup_team.team_id)]
                     base_team = BaseTeam()
@@ -329,7 +361,9 @@ class ESPNPlatform(BasePlatform):
                     opposite_key = "away" if key == "home" else "home"
                     team_division = matchup_team.division_id if self.league.num_divisions > 0 else None
                     opponent_division = (
-                        matchup_teams[opposite_key].division_id if self.league.num_divisions > 0 else None
+                        matchup_teams[opposite_key].division_id
+                        if self.league.num_divisions > 0 and opposite_key in matchup_teams
+                        else None
                     )
                     if team_division and opponent_division and team_division == opponent_division:
                         base_matchup.division_matchup = True
@@ -364,9 +398,12 @@ class ESPNPlatform(BasePlatform):
                     if int(base_team.team_id) == int(matchup.home_team.team_id):
                         team_is_home = True
                         base_team.home_field_advantage_points = home_field_advantage
-                        base_team.points = float(matchup.home_score + base_team.home_field_advantage_points)
+                        base_team.points = (
+                            get_weekly_points(matchup_team.team_id, matchup.home_score)
+                            + base_team.home_field_advantage_points
+                        )
                     else:
-                        base_team.points = float(matchup.away_score)
+                        base_team.points = get_weekly_points(matchup_team.team_id, matchup.away_score)
 
                     base_team.projected_points = None
                     base_team.waiver_priority = team_json["waiverRank"]
@@ -427,7 +464,7 @@ class ESPNPlatform(BasePlatform):
                         median_record = BaseRecord(team_id=base_team.team_id, team_name=base_team.name)
                         league_median_records_by_team[str(base_team.team_id)] = median_record
 
-                    if week_median:
+                    if week_median and not self.league.is_postseason_week(week):
                         # use this if you want the tie-break to be season total points over/under median score
                         median_record.add_points_for(base_team.points - week_median)
                         # use this if you want the tie-break to be current week points over/under median score
@@ -441,6 +478,8 @@ class ESPNPlatform(BasePlatform):
                         else:
                             median_record.add_tie()
 
+                    # postseason weeks keep the median record from the end of the regular season
+                    if week_median or self.league.is_postseason_week(week):
                         base_team.current_median_record = median_record
 
                     # add team to matchup teams
@@ -449,8 +488,11 @@ class ESPNPlatform(BasePlatform):
                     # add team to league teams by week
                     self.league.teams_by_week[str(week)][str(base_team.team_id)] = base_team
 
-                    # no winner/loser if matchup is tied
-                    if team_is_home:
+                    # no winner/loser if matchup is tied or the team has a bye
+                    if len(matchup_teams) < 2:
+                        base_matchup.winner = None
+                        base_matchup.loser = None
+                    elif team_is_home:
                         if (matchup.home_score + home_field_advantage) > matchup.away_score:
                             base_matchup.winner = base_team
                         elif (matchup.home_score + home_field_advantage) < matchup.away_score:
@@ -470,18 +512,22 @@ class ESPNPlatform(BasePlatform):
         for week_for_rosters in range(self.start_week, self.league.week_for_report + 1):
             team_rosters = {}
             for matchup in matchups_by_week[str(week_for_rosters)]:
-                team_rosters[matchup.home_team.team_id] = matchup.home_lineup
-                team_rosters[matchup.away_team.team_id] = matchup.away_lineup
+                for matchup_team, lineup in [
+                    (matchup.home_team, matchup.home_lineup),
+                    (matchup.away_team, matchup.away_lineup),
+                ]:
+                    # a team with a playoff bye has no away team
+                    if matchup_team:
+                        team_rosters[matchup_team.team_id] = lineup
             rosters_by_week[str(week_for_rosters)] = team_rosters
 
             team_rosters_json = {}
             for matchup_json in matchups_json_by_week[str(week_for_rosters)]:
-                team_rosters_json[matchup_json["home"]["teamId"]] = matchup_json["home"][
-                    "rosterForCurrentScoringPeriod"
-                ]["entries"]
-                team_rosters_json[matchup_json["away"]["teamId"]] = matchup_json["away"][
-                    "rosterForCurrentScoringPeriod"
-                ]["entries"]
+                for key in ["home", "away"]:
+                    if key in matchup_json:
+                        team_rosters_json[matchup_json[key]["teamId"]] = matchup_json[key][
+                            "rosterForCurrentScoringPeriod"
+                        ]["entries"]
             rosters_json_by_week[str(week_for_rosters)] = team_rosters_json
 
         for week, rosters in rosters_by_week.items():
@@ -561,13 +607,17 @@ class ESPNPlatform(BasePlatform):
                     # add player to league players by week
                     self.league.players_by_week[str(week)][base_player.player_id] = base_player
 
+        # standings only cover the regular season, and some teams may not have a playoff game
+        standings_week = (
+            self.league.num_regular_season_weeks if self.league.is_postseason_report else self.league.week_for_report
+        )
         self.league.current_standings = sorted(
-            self.league.teams_by_week.get(str(self.league.week_for_report)).values(),
+            self.league.teams_by_week.get(str(standings_week)).values(),
             key=lambda x: x.current_record.rank,
         )
 
         self.league.current_median_standings = sorted(
-            self.league.teams_by_week.get(str(self.league.week_for_report)).values(),
+            self.league.teams_by_week.get(str(standings_week)).values(),
             key=lambda x: (
                 x.current_median_record.get_wins(),
                 -x.current_median_record.get_losses(),

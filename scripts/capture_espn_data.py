@@ -102,8 +102,8 @@ class Anonymizer:
                 if "lastName" in scrubbed:
                     scrubbed["lastName"] = str(member_number)
                 scrubbed.pop("notificationSettings", None)
-            elif "abbrev" in scrubbed and isinstance(value.get("id"), int):
-                # ESPN fantasy team
+            elif "abbrev" in scrubbed and ("owners" in scrubbed or "primaryOwner" in scrubbed):
+                # ESPN fantasy team (NFL teams also have an abbreviation, but no owners)
                 team_id = value["id"]
                 for field, placeholder in {
                     "name": f"Team {team_id}",
@@ -174,7 +174,11 @@ def main() -> None:
             espn_s2=settings.platform_settings.espn_cookie_espn_s2,
             swid=settings.platform_settings.espn_cookie_swid,
         )
-        last_week = args.weeks or int(league.league_json["status"]["latestScoringPeriod"])
+        status = league.league_json["status"]
+        # the latest scoring period keeps counting NFL weeks after the fantasy season ends
+        last_week = args.weeks or min(
+            int(status["latestScoringPeriod"]), int(status.get("finalScoringPeriod") or status["latestScoringPeriod"])
+        )
         box_scores_by_week = {}
         for week in range(1, last_week + 1):
             print(f"Fetching box scores for week {week}...")

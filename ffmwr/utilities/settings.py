@@ -197,6 +197,7 @@ class PlatformSettings(CustomSettings):
 class ReportSettings(CustomSettings):
     league_standings_bool: bool = Field(True, title=__qualname__)
     league_playoff_probs_bool: bool = Field(True, title=__qualname__)
+    league_playoff_results_bool: bool = Field(True, title=__qualname__)
     league_median_standings_bool: bool = Field(True, title=__qualname__)
     league_power_rankings_bool: bool = Field(True, title=__qualname__)
     league_z_score_rankings_bool: bool = Field(True, title=__qualname__)
