@@ -139,14 +139,9 @@ class FantasyFootballReport(object):
 
         report_data = None
 
-        week_for_report_ordered_team_names = []
-        week_for_report_ordered_managers = []
-
-        time_series_points_data = []
-        time_series_efficiency_data = []
-        time_series_luck_data = []
-        time_series_power_rank_data = []
-        time_series_zscore_data = []
+        team_names_by_id = {}
+        team_managers_by_id = {}
+        time_series_by_team = defaultdict(lambda: defaultdict(list))
 
         season_total_optimal_points_data = {}
 
@@ -216,58 +211,35 @@ class FantasyFootballReport(object):
 
             season_weekly_teams_results.append(report_data.teams_results)
 
-            ordered_team_names = []
-            ordered_team_managers = []
-            weekly_points_data = []
-            weekly_coaching_efficiency_data = []
-            weekly_luck_data = []
-            weekly_optimal_points_data = []
-            weekly_z_score_data = []
-            weekly_power_rank_data = []
-
+            # track each team's weekly values by team id, since during the playoffs teams without a game are not in
+            # that week's data
             team: List
             for team in report_data.data_for_teams:
-                ordered_team_names.append(team[1])
-                ordered_team_managers.append(team[2])
-                weekly_points_data.append([week_counter, float(team[3])])
-                weekly_coaching_efficiency_data.append([week_counter, team[4]])
-                weekly_luck_data.append([week_counter, float(team[5])])
-                weekly_optimal_points_data.append([week_counter, team[1], float(team[6])])
-                weekly_z_score_data.append([week_counter, team[7]])
-                weekly_power_rank_data.append([week_counter, team[8]])
-
-            week_for_report_ordered_team_names = ordered_team_names
-            week_for_report_ordered_managers = ordered_team_managers
-
-            if week_counter == self.league.start_week:
-                for team_points in weekly_points_data:
-                    time_series_points_data.append([team_points])
-                for team_efficiency in weekly_coaching_efficiency_data:
-                    time_series_efficiency_data.append([team_efficiency])
-                for team_luck in weekly_luck_data:
-                    time_series_luck_data.append([team_luck])
-                for team_optimal_points in weekly_optimal_points_data:
-                    season_total_optimal_points_data[team_optimal_points[1]] = team_optimal_points[2]
-                for team_zscore in weekly_z_score_data:
-                    time_series_zscore_data.append([team_zscore])
-                for team_power_rank in weekly_power_rank_data:
-                    time_series_power_rank_data.append([team_power_rank])
-            else:
-                for index, team_points in enumerate(weekly_points_data):
-                    time_series_points_data[index].append(team_points)
-                for index, team_efficiency in enumerate(weekly_coaching_efficiency_data):
-                    if team_efficiency[1] != "DQ":
-                        time_series_efficiency_data[index].append(team_efficiency)
-                for index, team_luck in enumerate(weekly_luck_data):
-                    time_series_luck_data[index].append(team_luck)
-                for index, team_optimal_points in enumerate(weekly_optimal_points_data):
-                    season_total_optimal_points_data[team_optimal_points[1]] += team_optimal_points[2]
-                for index, team_zscore in enumerate(weekly_z_score_data):
-                    time_series_zscore_data[index].append(team_zscore)
-                for index, team_power_rank in enumerate(weekly_power_rank_data):
-                    time_series_power_rank_data[index].append(team_power_rank)
+                team_id = team[0]
+                team_names_by_id[team_id] = team[1]
+                team_managers_by_id[team_id] = team[2]
+                team_time_series = time_series_by_team[team_id]
+                team_time_series["points"].append([week_counter, float(team[3])])
+                if week_counter == self.league.start_week or team[4] != "DQ":
+                    team_time_series["efficiency"].append([week_counter, team[4]])
+                team_time_series["luck"].append([week_counter, float(team[5])])
+                team_time_series["z_score"].append([week_counter, team[7]])
+                team_time_series["power_rank"].append([week_counter, team[8]])
+                season_total_optimal_points_data[team[1]] = season_total_optimal_points_data.get(team[1], 0) + float(
+                    team[6]
+                )
 
             week_counter += 1
+
+        # order the season time series data by team name
+        ordered_team_ids = sorted(team_names_by_id, key=lambda x: team_names_by_id[x])
+        week_for_report_ordered_team_names = [team_names_by_id[team_id] for team_id in ordered_team_ids]
+        week_for_report_ordered_managers = [team_managers_by_id[team_id] for team_id in ordered_team_ids]
+        time_series_points_data = [time_series_by_team[team_id]["points"] for team_id in ordered_team_ids]
+        time_series_efficiency_data = [time_series_by_team[team_id]["efficiency"] for team_id in ordered_team_ids]
+        time_series_luck_data = [time_series_by_team[team_id]["luck"] for team_id in ordered_team_ids]
+        time_series_zscore_data = [time_series_by_team[team_id]["z_score"] for team_id in ordered_team_ids]
+        time_series_power_rank_data = [time_series_by_team[team_id]["power_rank"] for team_id in ordered_team_ids]
 
         report_data.data_for_season_avg_points_by_position = season_avg_points_by_position
         report_data.data_for_season_weekly_top_scorers = season_weekly_top_scorers

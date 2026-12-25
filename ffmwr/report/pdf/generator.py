@@ -265,6 +265,7 @@ class PdfGenerator(object):
         self.has_divisions = league.has_divisions
         self.num_regular_season_weeks = int(league.num_regular_season_weeks)
         self.week_for_report = league.week_for_report
+        self.is_postseason_report = league.is_postseason_report
         self.data_dir = league.data_dir
         self.break_ties = report_data.break_ties
         self.playoff_prob_sims = playoff_prob_sims
@@ -908,6 +909,66 @@ class PdfGenerator(object):
 
         return TableStyle(tied_values_table_style_list)
 
+    def create_playoff_results_section(self, playoff_results_data: List[List[Any]]) -> KeepTogether:
+        """Playoff and consolation games for a postseason week, with the winner of each finished game in bold."""
+        playoff_results_style = deepcopy(self.style)
+        # the first row is not a first place finisher like in the ranking tables, so remove its highlighting
+        playoff_results_style.add("TEXTCOLOR", (0, 1), (-1, 1), colors.black)
+        playoff_results_style.add("FONT", (0, 1), (-1, -1), self.font)
+        playoff_results_style.add("FONT", (0, 1), (0, -1), self.font_bold)
+        # team names are long, so use the smaller font of the standings tables
+        playoff_results_style.add("FONTSIZE", (0, 0), (-1, -1), self.font_size - 4)
+        playoff_results_style.add("VALIGN", (0, 0), (-1, -1), "MIDDLE")
+
+        playoff_results_rows = []
+        champion = None
+        previous_round = None
+        for row_ndx, row in enumerate(playoff_results_data, start=1):
+            *display_row, winning_side = row
+            round_name = display_row[0]
+
+            # only name each round once, and separate the rounds with a line
+            if round_name == previous_round:
+                display_row[0] = ""
+            elif previous_round is not None:
+                playoff_results_style.add("LINEABOVE", (0, row_ndx), (-1, row_ndx), 1.5, colors.black)
+            previous_round = round_name
+
+            if winning_side:
+                winner_cols = (1, 3) if winning_side == "team" else (4, 6)
+                playoff_results_style.add("FONT", (winner_cols[0], row_ndx), (winner_cols[1], row_ndx), self.font_bold)
+                playoff_results_style.add(
+                    "TEXTCOLOR", (winner_cols[0], row_ndx), (winner_cols[1], row_ndx), colors.darkgreen
+                )
+                if round_name == "Championship":
+                    champion = display_row[1:3] if winning_side == "team" else display_row[4:6]
+
+            playoff_results_rows.append(display_row)
+
+        return self.create_section(
+            "Playoff Results",
+            "metrics",
+            [["Round", "Team", "Manager", "Points", "Opponent", "Manager", "Points"]],
+            playoff_results_rows,
+            playoff_results_style,
+            playoff_results_style,
+            [
+                1.15 * inch,  # Round
+                1.80 * inch,  # Team
+                0.95 * inch,  # Manager
+                0.60 * inch,  # Points
+                1.80 * inch,  # Opponent
+                0.95 * inch,  # Manager
+                0.60 * inch,  # Points
+            ],  # 7.85 inches
+            subtitle_text=(
+                f"Week {self.week_for_report} playoff and consolation games. "
+                f"Games that last more than one week show the total points so far."
+            ),
+            footer_text=f"League Champion: {champion[0]} ({champion[1]})" if champion else None,
+            metric_type="playoff_results",
+        )
+
     def create_section(
         self,
         title_text: str,
@@ -1371,7 +1432,8 @@ class PdfGenerator(object):
         # fit x-axis of table
         x_values_flattened = [weeks[0] for teams in data for weeks in teams]
         x_values_start = x_values_flattened[0] - 1
-        x_values_end = x_values_start + data_length + 1
+        # teams without a game in a playoff week have fewer weeks of data, so also fit the latest week of any team
+        x_values_end = max(x_values_start + data_length + 1, max(x_values_flattened) + 1)
         x_step = 1
 
         # fit y-axis of table
@@ -1508,6 +1570,8 @@ class PdfGenerator(object):
             if start_week == self.week_for_report
             else f"Weeks {start_week}-{self.week_for_report}"
         )
+        if self.is_postseason_report:
+            weeks_text += " (including playoff weeks)"
         team_total = sum(position.total_points for position in team_position_contributions)
 
         elements.append(
@@ -2040,16 +2104,18 @@ class PdfGenerator(object):
     def create_season_player_stats_pages(self, elements: List[Flowable]) -> None:
         logger.debug("Creating season player stats pages.")
 
+        this_season = "this season and postseason" if self.is_postseason_report else "this season"
+
         if self.settings.report_settings.league_most_traveled_players_bool:
             for title, subtitle, key in [
                 (
                     "Most Traveled Players",
-                    "Players started by the most different managers this season (excluding kickers and D/ST)",
+                    f"Players started by the most different managers {this_season} (excluding kickers and D/ST)",
                     "players",
                 ),
                 (
                     "Most Traveled Kickers and Defenses",
-                    "Kickers and D/ST started by the most different managers this season",
+                    f"Kickers and D/ST started by the most different managers {this_season}",
                     "kickers_and_defenses",
                 ),
             ]:
@@ -2082,12 +2148,12 @@ class PdfGenerator(object):
             for title, subtitle, key in [
                 (
                     "Left on the Bench",
-                    "Players who scored the most points on benches across the league this season (excluding QBs)",
+                    f"Players who scored the most points on benches across the league {this_season} (excluding QBs)",
                     "players",
                 ),
                 (
                     "Quarterbacks Left on the Bench",
-                    "Quarterbacks who scored the most points on benches across the league this season",
+                    f"Quarterbacks who scored the most points on benches across the league {this_season}",
                     "quarterbacks",
                 ),
             ]:
@@ -2152,6 +2218,12 @@ class PdfGenerator(object):
         elements.append(self.add_page_break())
 
         # standings
+        standings_subtitle_text = (
+            f"Final regular season standings (through week {self.num_regular_season_weeks}). Playoff and consolation "
+            f"games do not count toward the standings."
+            if self.is_postseason_report
+            else None
+        )
         if self.settings.report_settings.league_standings_bool:
             # update standings style to vertically justify all rows
             standings_style = deepcopy(self.style)
@@ -2166,8 +2238,10 @@ class PdfGenerator(object):
                 division_count = 1
 
                 for division in self.report_data.data_for_current_division_standings:
+                    table_subtitle = None
                     if division_count == 1:
                         table_title = "League Standings"
+                        table_subtitle = standings_subtitle_text
                         table_footer = None
                     elif division_count == len(self.report_data.data_for_current_division_standings):
                         table_title = None
@@ -2190,6 +2264,7 @@ class PdfGenerator(object):
                         standings_style,
                         standings_style,
                         self.widths_11_cols_no_1,
+                        subtitle_text=table_subtitle,
                         header_text=table_header,
                         footer_text=table_footer,
                         metric_type="standings",
@@ -2211,6 +2286,7 @@ class PdfGenerator(object):
                     standings_style,
                     standings_style,
                     self.widths_10_cols_no_1,
+                    subtitle_text=standings_subtitle_text,
                     metric_type="standings",
                 )
             elements.append(standings)
@@ -2307,9 +2383,13 @@ class PdfGenerator(object):
                     )
                 )
 
+        if self.settings.report_settings.league_playoff_results_bool and self.report_data.data_for_playoff_results:
+            elements.append(self.create_playoff_results_section(self.report_data.data_for_playoff_results))
+
         if (
             self.settings.report_settings.league_standings_bool
             or self.settings.report_settings.league_playoff_probs_bool
+            or (self.settings.report_settings.league_playoff_results_bool and self.is_postseason_report)
         ):
             elements.append(self.add_page_break())
 
@@ -2334,7 +2414,9 @@ class PdfGenerator(object):
                         "League standings when every team plays against the league median score each week.<br/>"
                     ),
                     subsubtitle_text=(
-                        f"WEEK {self.week_for_report} LEAGUE MEDIAN SCORE: {self.data_for_median_standings[0][-1]}"
+                        f"FINAL REGULAR SEASON STANDINGS (THROUGH WEEK {self.num_regular_season_weeks})"
+                        if self.is_postseason_report
+                        else f"WEEK {self.week_for_report} LEAGUE MEDIAN SCORE: {self.data_for_median_standings[0][-1]}"
                     ),
                 )
             )
@@ -2750,6 +2832,7 @@ class TableOfContents(object):
             "metrics": [
                 "league_standings_bool",
                 "league_playoff_probs_bool",
+                "league_playoff_results_bool",
                 "league_median_standings_bool",
                 "league_power_rankings_bool",
                 "league_z_score_rankings_bool",
