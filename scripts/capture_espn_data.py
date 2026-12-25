@@ -118,6 +118,10 @@ class Anonymizer:
             elif "scheduleSettings" in scrubbed and "name" in scrubbed:
                 # league settings
                 scrubbed["name"] = "Test League"
+                for division_number, division in enumerate(
+                    scrubbed["scheduleSettings"].get("divisions") or [], start=1
+                ):
+                    division["name"] = f"Division {division_number}"
             return scrubbed
         if isinstance(value, list):
             return [self.scrub(v, key) for v in value]

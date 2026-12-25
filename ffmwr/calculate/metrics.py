@@ -85,6 +85,7 @@ class CalculateMetrics(object):
     def get_playoff_results_data(self, league: BaseLeague, week: int) -> List[List[Any]]:
         """Rows of [round, team, manager, points, opponent, opponent manager, opponent points, winning side], where the
         winning side is "team", "opponent" or None (bye, tie or undecided), ordered from the championship bracket down.
+        Points are the total so far for matchups that last more than one week.
         """
         logger.debug(f'Creating playoff results data for week "{week}".')
 
@@ -97,6 +98,10 @@ class CalculateMetrics(object):
         teams_by_tier = defaultdict(int)
         for matchup in matchups:
             teams_by_tier[matchup.playoff_tier] += len(matchup.teams)
+
+        def get_points(matchup_team: BaseTeam) -> str:
+            points = matchup_team.points if matchup_team.matchup_points is None else matchup_team.matchup_points
+            return f"{points:.2f}"
 
         playoff_results_data = []
         for matchup in matchups:
@@ -113,10 +118,10 @@ class CalculateMetrics(object):
                     self.get_playoff_round_name(matchup.playoff_tier, teams_by_tier[matchup.playoff_tier]),
                     team.name,
                     team.manager_str,
-                    f"{team.points:.2f}",
+                    get_points(team),
                     opponent.name if opponent else "BYE",
                     opponent.manager_str if opponent else "",
-                    f"{opponent.points:.2f}" if opponent else "",
+                    get_points(opponent) if opponent else "",
                     winning_side,
                 ]
             )

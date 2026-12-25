@@ -143,6 +143,11 @@ class BaseLeague(FFMWRPythonObjectJson):
             is_tied = False
             if is_bye:
                 winning_team = ""
+            elif matchup.multi_week:
+                # the matchup winner is decided by the total points, so use this week's points for this week's result
+                team_1, team_2 = matchup.teams
+                is_tied = team_1.points == team_2.points
+                winning_team = "" if is_tied else max(matchup.teams, key=lambda t: t.points).team_id
             elif matchup.complete:
                 if matchup.teams[0].points == matchup.teams[1].points:
                     is_tied = matchup.tied
@@ -237,6 +242,8 @@ class BaseMatchup(FFMWRPythonObjectJson):
         self.division_matchup: bool = False
         # platform playoff bracket name for postseason matchups (e.g. "WINNERS_BRACKET"), None in the regular season
         self.playoff_tier: Optional[str] = None
+        # playoff matchups can last more than one week, with the winner decided by the total points
+        self.multi_week: bool = False
         self.teams: List[BaseTeam] = []
         self.winner: BaseTeam = BaseTeam()
         self.loser: BaseTeam = BaseTeam()
@@ -262,6 +269,8 @@ class BaseTeam(FFMWRPythonObjectJson):
         self.team_id: Optional[str] = None
         self.division: Optional[str] = None
         self.points: float = 0.0
+        # points so far in a matchup that lasts more than one week, otherwise None
+        self.matchup_points: Optional[float] = None
         self.projected_points: Optional[float] = 0.0
         self.home_field_advantage_points: float = 0.0
         self.waiver_priority: int = 0

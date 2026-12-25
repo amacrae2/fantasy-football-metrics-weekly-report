@@ -961,7 +961,10 @@ class PdfGenerator(object):
                 0.95 * inch,  # Manager
                 0.60 * inch,  # Points
             ],  # 7.85 inches
-            subtitle_text=f"Week {self.week_for_report} playoff and consolation games.",
+            subtitle_text=(
+                f"Week {self.week_for_report} playoff and consolation games. "
+                f"Games that last more than one week show the total points so far."
+            ),
             footer_text=f"League Champion: {champion[0]} ({champion[1]})" if champion else None,
             metric_type="playoff_results",
         )
